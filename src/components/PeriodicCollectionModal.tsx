@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { FlaskConical, Plus, Sparkles, X } from 'lucide-react';
 import { COMPOUNDS } from '../data/compounds';
 import { ELEMENTS, RARITY_INFO } from '../data/elements';
-import { CompoundDef, ElementCatDef } from '../types';
+import { CompoundDef, ElementCatDef, PurchasableAccessoryId } from '../types';
 import { computePhysicalState, getStateLabelVi } from '../utils/chemistry';
 import { CatAvatarSvg } from './CatAvatarSvg';
 
@@ -10,6 +10,7 @@ interface PeriodicCollectionModalProps {
   initialTab?: 'elements' | 'compounds';
   unlockedElements: string[];
   discoveredCompounds: string[];
+  equippedAccessories: Record<string, PurchasableAccessoryId | null>;
   temperature: number;
   pressure: number;
   onClose: () => void;
@@ -21,6 +22,7 @@ export const PeriodicCollectionModal: React.FC<PeriodicCollectionModalProps> = (
   initialTab = 'elements',
   unlockedElements,
   discoveredCompounds,
+  equippedAccessories,
   temperature,
   pressure,
   onClose,
@@ -44,7 +46,7 @@ export const PeriodicCollectionModal: React.FC<PeriodicCollectionModalProps> = (
       ? ELEMENTS
       : ELEMENTS.filter((e) => {
           if (categoryFilter === 'metal') {
-            return e.category.includes('Kim loại');
+            return e.category.includes('Kim loại') || e.category === 'Họ Actini';
           }
           if (categoryFilter === 'nonmetal') {
             return (
@@ -144,7 +146,7 @@ export const PeriodicCollectionModal: React.FC<PeriodicCollectionModalProps> = (
                     ))}
                   </div>
                   <span className="text-xs text-slate-500">
-                    Ô tối màu dấu "?" là nguyên tố chưa mở khóa
+                    Màu sắc đúng dạng đơn chất nguyên chất ngoài đời
                   </span>
                 </div>
 
@@ -182,14 +184,17 @@ export const PeriodicCollectionModal: React.FC<PeriodicCollectionModalProps> = (
                           </span>
                         </div>
                         <CatAvatarSvg
-                          symbol={el.symbol}
                           color={el.color}
                           secondaryColor={el.secondaryColor}
                           bellyColor={el.bellyColor}
-                          hasFangs={el.hasFangs}
+                          hasEyelashes={el.hasEyelashes}
+                          innateAccessory={el.innateAccessory}
+                          equippedAccessory={isUnlocked ? equippedAccessories[el.symbol] ?? null : null}
+                          isCarbonSplit={el.isCarbonSplit}
+                          heightScale={el.heightScale}
                           physicalState={pState}
                           locked={!isUnlocked}
-                          size={48}
+                          size={50}
                           className="my-1"
                         />
                         <div
@@ -213,18 +218,21 @@ export const PeriodicCollectionModal: React.FC<PeriodicCollectionModalProps> = (
                       <>
                         <div className="flex items-center gap-4">
                           <CatAvatarSvg
-                            symbol={selectedEl.symbol}
                             color={selectedEl.color}
                             secondaryColor={selectedEl.secondaryColor}
                             bellyColor={selectedEl.bellyColor}
-                            hasFangs={selectedEl.hasFangs}
+                            hasEyelashes={selectedEl.hasEyelashes}
+                            innateAccessory={selectedEl.innateAccessory}
+                            equippedAccessory={equippedAccessories[selectedEl.symbol] ?? null}
+                            isCarbonSplit={selectedEl.isCarbonSplit}
+                            heightScale={selectedEl.heightScale}
                             physicalState={computePhysicalState(
                               selectedEl.meltingPoint,
                               selectedEl.boilingPoint,
                               temperature,
                               pressure
                             )}
-                            size={76}
+                            size={78}
                           />
                           <div>
                             <div className="text-xs font-mono-num text-slate-500">
@@ -270,15 +278,15 @@ export const PeriodicCollectionModal: React.FC<PeriodicCollectionModalProps> = (
                             </strong>
                           </div>
                           <div>
-                            <span className="text-slate-500 block">Đặc tính đặc biệt</span>
+                            <span className="text-slate-500 block">Đặc tính nổi bật</span>
                             <strong className="text-slate-900">
                               {selectedEl.bonusHearts > 0
                                 ? '+1 Trái tim thưởng'
+                                : selectedEl.avoidsWater
+                                ? 'Né tránh H₂O'
                                 : selectedEl.easygoing
                                 ? 'Mèo dễ tính'
-                                : selectedEl.hasFangs
-                                ? 'Hoạt động mạnh / Độc'
-                                : 'Cân bằng'}
+                                : 'Bền vững'}
                             </strong>
                           </div>
                         </div>
@@ -295,7 +303,7 @@ export const PeriodicCollectionModal: React.FC<PeriodicCollectionModalProps> = (
                             {selectedEl.dailyUse}
                           </div>
                           <div>
-                            <span className="font-semibold text-slate-900">Tính cách mèo: </span>
+                            <span className="font-semibold text-slate-900">Đặc trưng mèo: </span>
                             {selectedEl.personality}
                           </div>
                         </div>
@@ -314,7 +322,6 @@ export const PeriodicCollectionModal: React.FC<PeriodicCollectionModalProps> = (
                     ) : (
                       <div className="text-center py-6 space-y-3">
                         <CatAvatarSvg
-                          symbol="?"
                           color="#94A3B8"
                           secondaryColor="#64748B"
                           locked
@@ -333,8 +340,8 @@ export const PeriodicCollectionModal: React.FC<PeriodicCollectionModalProps> = (
                             <strong className={RARITY_INFO[selectedEl.rarity].colorClass}>
                               {RARITY_INFO[selectedEl.rarity].label}
                             </strong>
-                            . Hãy hoàn thành các nhiệm vụ vượt chướng ngại vật hoặc trắc nghiệm để
-                            mở khóa chú mèo này miễn phí!
+                            . Hoàn thành nhiệm vụ chạy Lab, Tìm Thức Ăn hoặc Trắc nghiệm để mở
+                            khóa miễn phí!
                           </p>
                         </div>
                       </div>
@@ -367,11 +374,9 @@ export const PeriodicCollectionModal: React.FC<PeriodicCollectionModalProps> = (
                         }`}
                       >
                         <CatAvatarSvg
-                          symbol={comp.formula}
                           color={comp.color}
                           secondaryColor={comp.secondaryColor}
                           bellyColor={comp.bellyColor}
-                          hasFangs={comp.hasFangs}
                           physicalState={computePhysicalState(
                             comp.meltingPoint,
                             comp.boilingPoint,
@@ -408,18 +413,16 @@ export const PeriodicCollectionModal: React.FC<PeriodicCollectionModalProps> = (
                       <>
                         <div className="flex items-center gap-3.5">
                           <CatAvatarSvg
-                            symbol={selectedComp.formula}
                             color={selectedComp.color}
                             secondaryColor={selectedComp.secondaryColor}
                             bellyColor={selectedComp.bellyColor}
-                            hasFangs={selectedComp.hasFangs}
                             physicalState={computePhysicalState(
                               selectedComp.meltingPoint,
                               selectedComp.boilingPoint,
                               temperature,
                               pressure
                             )}
-                            size={72}
+                            size={74}
                           />
                           <div>
                             <div className="text-xs font-semibold text-sky-700 flex items-center gap-1">

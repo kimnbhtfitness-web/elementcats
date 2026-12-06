@@ -8,6 +8,19 @@ export type LabMode = 'observe' | 'react';
 
 export type RarityTier = 'common' | 'uncommon' | 'rare' | 'precious';
 
+export type DifficultyLevel = 'easy' | 'medium' | 'hard';
+
+export type InnateAccessory = 'none' | 'glasses' | 'sunglasses' | 'crown';
+
+export type PurchasableAccessoryId =
+  | 'bow_red'
+  | 'scarf_lab'
+  | 'beanie_blue'
+  | 'lab_goggles'
+  | 'top_hat'
+  | 'cape_hero'
+  | 'flower_pin';
+
 export type ElementCategory =
   | 'Phi kim'
   | 'Khí hiếm'
@@ -16,7 +29,8 @@ export type ElementCategory =
   | 'Kim loại chuyển tiếp'
   | 'Kim loại yếu'
   | 'Á kim'
-  | 'Halogen';
+  | 'Halogen'
+  | 'Họ Actini';
 
 export interface ElementCatDef {
   symbol: string;
@@ -31,13 +45,16 @@ export interface ElementCatDef {
   color: string;
   secondaryColor: string;
   bellyColor: string;
-  eyeColor: string;
-  hasFangs: boolean;
+  hasEyelashes: boolean;
+  innateAccessory: InnateAccessory;
+  isCarbonSplit?: boolean;
+  heightScale?: number;
   easygoing: boolean;
   bonusHearts: number;
   rarity: RarityTier;
   waterHazard: 'safe' | 'danger';
   acidHazard: 'safe' | 'danger';
+  avoidsWater: boolean;
   attractedTo: string[];
   fearsEnv: EnvironmentType[];
   personality: string;
@@ -61,17 +78,42 @@ export interface CompoundDef {
   color: string;
   secondaryColor: string;
   bellyColor: string;
-  hasFangs: boolean;
   description: string;
   dailyUse: string;
   reactionSummary: string;
 }
 
+export interface AccessoryItemDef {
+  id: PurchasableAccessoryId;
+  name: string;
+  cost: number;
+  desc: string;
+  accentColor: string;
+}
+
+export interface FoodItemDef {
+  id: string;
+  name: string;
+  cost: number;
+  amount: number;
+  color: string;
+  desc: string;
+}
+
+export interface LabFoodDrop {
+  dropId: string;
+  foodId: string;
+  name: string;
+  amount: number;
+  color: string;
+  x: number;
+  y: number;
+}
+
 export interface CatCareState {
   hunger: number; // 0 = rất đói, 100 = no căng
-  injury: number; // 0 = khỏe mạnh, 1..3 = đang dưỡng thương
+  injury: number; // 0 = khỏe, 1 = xây xát nhẹ (vẫn chơi được), >= 2 = không được đi nhiệm vụ
   emotion: EmotionType;
-  emotionNote?: string;
 }
 
 export interface LabInstance {
@@ -84,8 +126,7 @@ export interface LabInstance {
   vy: number;
   emotion: EmotionType;
   emotionUntil: number;
-  bubbleText: string;
-  bubbleUntil: number;
+  meowUntil: number;
   dragTimestamps: number[];
   bondedWithId: string | null;
   facing: 1 | -1;
@@ -114,6 +155,9 @@ export interface PlayerProgress {
   unlockedElements: string[];
   discoveredCompounds: string[];
   catCare: Record<string, CatCareState>;
+  foodInventory: Record<string, number>;
+  ownedAccessories: PurchasableAccessoryId[];
+  equippedAccessories: Record<string, PurchasableAccessoryId | null>;
   missionsCompleted: number;
   quizzesAnswered: number;
   quizzesCorrect: number;

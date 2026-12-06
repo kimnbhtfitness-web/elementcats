@@ -11,6 +11,7 @@ import {
   HeartPulse,
   Plus,
   RotateCcw,
+  ShoppingBag,
   Sparkles,
   Thermometer,
   Trash2,
@@ -23,7 +24,8 @@ import { CatAvatarSvg } from './components/CatAvatarSvg';
 import { LabCanvas } from './components/LabCanvas';
 import { MissionCompletePayload, MissionModal } from './components/MissionModal';
 import { PeriodicCollectionModal } from './components/PeriodicCollectionModal';
-import { CARE_ITEMS, CareItem, ShopCareModal } from './components/ShopCareModal';
+import { ShopCareModal } from './components/ShopCareModal';
+import { ACCESSORY_MAP, FOOD_ITEMS, FOOD_MAP, HEAL_ITEMS } from './data/accessories';
 import { COMPOUND_MAP, COMPOUNDS } from './data/compounds';
 import { ELEMENT_MAP, ELEMENTS } from './data/elements';
 import {
@@ -32,9 +34,11 @@ import {
   EmotionType,
   EnvironmentType,
   LabEventLog,
+  LabFoodDrop,
   LabInstance,
   LabMode,
-  PlayerProgress
+  PlayerProgress,
+  PurchasableAccessoryId
 } from './types';
 import {
   computePhysicalState,
@@ -44,15 +48,22 @@ import {
 } from './utils/chemistry';
 import { soundFX } from './utils/sound';
 
-const STORAGE_KEY = 'meo_nguyen_to_lab_v1';
+const STORAGE_KEY = 'meo_nguyen_to_lab_v2';
 
 const DEFAULT_PROGRESS: PlayerProgress = {
-  coins: 45,
+  coins: 55,
   unlockedElements: ['H'],
   discoveredCompounds: [],
   catCare: {
-    H: { hunger: 95, injury: 0, emotion: 'happy' }
+    H: { hunger: 85, injury: 0, emotion: 'happy' }
   },
+  foodInventory: {
+    snack_fish: 2,
+    atomic_milk: 1,
+    balanced_pate: 0
+  },
+  ownedAccessories: [],
+  equippedAccessories: {},
   missionsCompleted: 0,
   quizzesAnswered: 0,
   quizzesCorrect: 0
@@ -60,7 +71,8 @@ const DEFAULT_PROGRESS: PlayerProgress = {
 
 function loadProgress(): PlayerProgress {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw =
+      localStorage.getItem(STORAGE_KEY) ?? localStorage.getItem('meo_nguyen_to_lab_v1');
     if (!raw) return DEFAULT_PROGRESS;
     const parsed = JSON.parse(raw) as Partial<PlayerProgress>;
     const unlocked =
@@ -68,12 +80,26 @@ function loadProgress(): PlayerProgress {
         ? Array.from(new Set(['H', ...parsed.unlockedElements.filter((s) => !!ELEMENT_MAP[s])]))
         : ['H'];
     return {
-      coins: typeof parsed.coins === 'number' ? parsed.coins : 45,
+      coins: typeof parsed.coins === 'number' ? parsed.coins : 55,
       unlockedElements: unlocked,
       discoveredCompounds: Array.isArray(parsed.discoveredCompounds)
         ? parsed.discoveredCompounds.filter((id) => !!COMPOUND_MAP[id])
         : [],
-      catCare: parsed.catCare && typeof parsed.catCare === 'object' ? parsed.catCare : DEFAULT_PROGRESS.catCare,
+      catCare:
+        parsed.catCare && typeof parsed.catCare === 'object'
+          ? parsed.catCare
+          : DEFAULT_PROGRESS.catCare,
+      foodInventory:
+        parsed.foodInventory && typeof parsed.foodInventory === 'object'
+          ? { ...DEFAULT_PROGRESS.foodInventory, ...parsed.foodInventory }
+          : DEFAULT_PROGRESS.foodInventory,
+      ownedAccessories: Array.isArray(parsed.ownedAccessories)
+        ? parsed.ownedAccessories.filter((id) => !!ACCESSORY_MAP[id])
+        : [],
+      equippedAccessories:
+        parsed.equippedAccessories && typeof parsed.equippedAccessories === 'object'
+          ? parsed.equippedAccessories
+          : {},
       missionsCompleted: parsed.missionsCompleted ?? 0,
       quizzesAnswered: parsed.quizzesAnswered ?? 0,
       quizzesCorrect: parsed.quizzesCorrect ?? 0
@@ -83,19 +109,23 @@ function loadProgress(): PlayerProgress {
   }
 }
 
-function createInitialLabInstance(kind: 'element' | 'compound', key: string, x?: number, y?: number): LabInstance {
+function createLabInstance(
+  kind: 'element' | 'compound',
+  key: string,
+  x?: number,
+  y?: number
+): LabInstance {
   return {
     instanceId: `${kind}_${key}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     kind,
     key,
     x: x ?? 180 + Math.random() * 420,
     y: y ?? 150 + Math.random() * 140,
-    vx: (Math.random() - 0.5) * 1.4,
-    vy: (Math.random() - 0.5) * 0.8,
+    vx: (Math.random() - 0.5) * 1.2,
+    vy: (Math.random() - 0.5) * 0.7,
     emotion: 'happy',
     emotionUntil: 0,
-    bubbleText: kind === 'element' ? `Meow! Mình là ${key}` : `Hợp chất ${COMPOUND_MAP[key]?.formula ?? key}!`,
-    bubbleUntil: performance.now() + 2400,
+    meowUntil: performance.now() + 1400,
     dragTimestamps: [],
     bondedWithId: null,
     facing: Math.random() < 0.5 ? 1 : -1,
@@ -111,11 +141,12 @@ function nowTimeStr() {
 export default function App() {
   const [progress, setProgress] = useState<PlayerProgress>(loadProgress);
   const [instances, setInstances] = useState<LabInstance[]>(() => [
-    createInitialLabInstance('element', 'H', 360, 180)
+    createLabInstance('element', 'H', 360, 180)
   ]);
+  const [foodDrops, setFoodDrops] = useState<LabFoodDrop[]>([]);
   const [selectedInstanceId, setSelectedInstanceId] = useState<string | null>(null);
 
-  // Lab Environment Controls
+  // Environment Controls
   const [temperature, setTemperature] = useState<number>(25);
   const [pressure, setPressure] = useState<number>(1.0);
   const [environment, setEnvironment] = useState<EnvironmentType>('air');
@@ -124,34 +155,33 @@ export default function App() {
 
   // Modals
   const [activeModal, setActiveModal] = useState<
-    null | 'mission' | 'periodic' | 'compounds' | 'care'
+    null | 'mission' | 'periodic' | 'compounds' | 'care' | 'accessories'
   >(null);
   const [careInitialSymbol, setCareInitialSymbol] = useState<string | undefined>(undefined);
 
-  // Recent reaction banner & event logs
+  // Banners & Logs
   const [reactionBanner, setReactionBanner] = useState<{
     compound: CompoundDef;
     isFirstTime: boolean;
   } | null>(null);
+  const [reactionHint, setReactionHint] = useState<string>('');
   const [logs, setLogs] = useState<LabEventLog[]>([
     {
       id: 'init',
       time: nowTimeStr(),
-      text: 'Chào mừng tới Mèo Nguyên Tố Lab! Hãy thử kéo thả Mèo H hoặc bấm "Đi nhiệm vụ" để mở thêm nguyên tố.',
+      text: 'Chào mừng tới Mèo Nguyên Tố Lab! Kéo thả đồ ăn vào mèo để cho ăn hoặc bấm "Đi nhiệm vụ" để khám phá 31 nguyên tố.',
       type: 'state'
     }
   ]);
 
-  // Persist progress
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(progress));
     } catch {
-      // ignore storage quota issues
+      // ignore quota errors
     }
   }, [progress]);
 
-  // Sync audio enabled flag
   useEffect(() => {
     soundFX.enabled = soundOn;
   }, [soundOn]);
@@ -166,7 +196,7 @@ export default function App() {
   const dropElementToLab = useCallback(
     (symbol: string) => {
       if (!ELEMENT_MAP[symbol]) return;
-      const inst = createInitialLabInstance('element', symbol);
+      const inst = createLabInstance('element', symbol);
       setInstances((prev) => [...prev.slice(-11), inst]);
       setSelectedInstanceId(inst.instanceId);
       soundFX.playMeow(520 + (ELEMENT_MAP[symbol].atomicNumber % 7) * 35);
@@ -182,7 +212,7 @@ export default function App() {
     (compoundId: string) => {
       const comp = COMPOUND_MAP[compoundId];
       if (!comp) return;
-      const inst = createInitialLabInstance('compound', compoundId);
+      const inst = createLabInstance('compound', compoundId);
       setInstances((prev) => [...prev.slice(-11), inst]);
       setSelectedInstanceId(inst.instanceId);
       soundFX.playMeow(620);
@@ -196,7 +226,229 @@ export default function App() {
     setSelectedInstanceId((prev) => (prev === instanceId ? null : prev));
   }, []);
 
-  // Chemical Reaction Handler from LabCanvas
+  // Core Drag-to-Feed logic!
+  const applyFoodToCat = useCallback(
+    (foodId: string, catSymbol: string, catInstanceId: string) => {
+      const el = ELEMENT_MAP[catSymbol];
+      const food = FOOD_MAP[foodId];
+      if (!el || !food) return;
+
+      const care = progress.catCare[catSymbol] ?? {
+        hunger: 100,
+        injury: 0,
+        emotion: 'happy' as const
+      };
+      const isAlreadyFull = care.hunger >= 90;
+      const now = performance.now();
+
+      if (isAlreadyFull) {
+        const nextEmotion: EmotionType = el.easygoing ? 'happy' : 'angry';
+        setProgress((prev) => ({
+          ...prev,
+          catCare: {
+            ...prev.catCare,
+            [catSymbol]: { ...care, hunger: 100, emotion: nextEmotion }
+          }
+        }));
+        setInstances((prev) =>
+          prev.map((inst) =>
+            inst.instanceId === catInstanceId
+              ? { ...inst, emotion: nextEmotion, emotionUntil: now + 5000 }
+              : inst
+          )
+        );
+        if (el.easygoing) {
+          soundFX.playMeow(630);
+          appendLog(`Mèo ${el.nameVi} đã no nhưng vẫn dễ tính đón nhận thức ăn!`, 'care');
+        } else {
+          soundFX.playAngry();
+          appendLog(`Bạn ép Mèo ${el.nameVi} ăn khi đã no (${care.hunger}%) nên bé nổi giận!`, 'emotion');
+        }
+        return;
+      }
+
+      const nextHunger = Math.min(100, care.hunger + food.amount);
+      setProgress((prev) => ({
+        ...prev,
+        catCare: {
+          ...prev.catCare,
+          [catSymbol]: {
+            ...care,
+            hunger: nextHunger,
+            emotion: care.injury > 0 ? 'sad' : 'happy'
+          }
+        }
+      }));
+      setInstances((prev) =>
+        prev.map((inst) =>
+          inst.instanceId === catInstanceId
+            ? { ...inst, emotion: 'happy', emotionUntil: now + 3500, meowUntil: now + 1500 }
+            : inst
+        )
+      );
+      soundFX.playCoin();
+      appendLog(`Đã cho Mèo ${el.nameVi} ăn ${food.name} (độ no: ${nextHunger}%).`, 'care');
+    },
+    [appendLog, progress.catCare]
+  );
+
+  // Spawn a draggable food dish in Lab (from Food Bar click)
+  const spawnFoodInLab = useCallback(
+    (foodId: string, x?: number, y?: number) => {
+      const food = FOOD_MAP[foodId];
+      if (!food) return;
+      const ownedCount = progress.foodInventory[foodId] ?? 0;
+      if (ownedCount <= 0) return;
+
+      setProgress((prev) => ({
+        ...prev,
+        foodInventory: {
+          ...prev.foodInventory,
+          [foodId]: Math.max(0, (prev.foodInventory[foodId] ?? 0) - 1)
+        }
+      }));
+
+      setFoodDrops((prev) => [
+        ...prev,
+        {
+          dropId: `food_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          foodId: food.id,
+          name: food.name,
+          amount: food.amount,
+          color: food.color,
+          x: x ?? 120 + Math.random() * 240,
+          y: y ?? 220 + Math.random() * 90
+        }
+      ]);
+      soundFX.playMeow(680);
+    },
+    [progress.foodInventory]
+  );
+
+  const handleFeedCatWithFoodDrop = useCallback(
+    (dropId: string, catSymbol: string, catInstanceId: string) => {
+      const drop = foodDrops.find((f) => f.dropId === dropId);
+      if (!drop) return;
+      setFoodDrops((prev) => prev.filter((f) => f.dropId !== dropId));
+      applyFoodToCat(drop.foodId, catSymbol, catInstanceId);
+    },
+    [applyFoodToCat, foodDrops]
+  );
+
+  const handleDropFoodFromTray = useCallback(
+    (foodId: string, x: number, y: number, hitCat?: LabInstance) => {
+      const ownedCount = progress.foodInventory[foodId] ?? 0;
+      if (ownedCount <= 0) return;
+
+      if (hitCat && hitCat.kind === 'element') {
+        setProgress((prev) => ({
+          ...prev,
+          foodInventory: {
+            ...prev.foodInventory,
+            [foodId]: Math.max(0, (prev.foodInventory[foodId] ?? 0) - 1)
+          }
+        }));
+        applyFoodToCat(foodId, hitCat.key, hitCat.instanceId);
+      } else {
+        spawnFoodInLab(foodId, x, y);
+      }
+    },
+    [applyFoodToCat, progress.foodInventory, spawnFoodInLab]
+  );
+
+  // Shop handlers
+  const handleBuyFood = useCallback(
+    (foodId: string): string => {
+      const item = FOOD_MAP[foodId];
+      if (!item) return 'Không tìm thấy món ăn.';
+      if (progress.coins < item.cost) return 'Chưa đủ Xu mèo!';
+      setProgress((prev) => ({
+        ...prev,
+        coins: prev.coins - item.cost,
+        foodInventory: {
+          ...prev.foodInventory,
+          [foodId]: (prev.foodInventory[foodId] ?? 0) + 1
+        }
+      }));
+      soundFX.playCoin();
+      const msg = `Đã mua 1 ${item.name} vào túi! Quay lại Phòng Lab và kéo đồ ăn vào mèo để cho ăn.`;
+      appendLog(msg, 'care');
+      return msg;
+    },
+    [appendLog, progress.coins]
+  );
+
+  const handleHealCat = useCallback(
+    (symbol: string, healId: string): string => {
+      const el = ELEMENT_MAP[symbol];
+      const item = HEAL_ITEMS.find((h) => h.id === healId);
+      if (!el || !item) return 'Không tìm thấy mục hồi phục.';
+      if (progress.coins < item.cost) return 'Chưa đủ Xu mèo!';
+      const care = progress.catCare[symbol] ?? { hunger: 100, injury: 0, emotion: 'happy' };
+      if (care.injury <= 0) return `Mèo ${el.nameVi} đang khỏe mạnh rồi!`;
+
+      const nextInjury = Math.max(0, care.injury - item.amount);
+      setProgress((prev) => ({
+        ...prev,
+        coins: prev.coins - item.cost,
+        catCare: {
+          ...prev.catCare,
+          [symbol]: {
+            ...care,
+            injury: nextInjury,
+            emotion: nextInjury === 0 ? 'happy' : 'sad'
+          }
+        }
+      }));
+      soundFX.playSuccess();
+      const msg =
+        nextInjury === 0
+          ? `Mèo ${el.nameVi} đã hồi phục hoàn toàn!`
+          : `Đã chăm sóc Mèo ${el.nameVi} (còn mức bị thương ${nextInjury}).`;
+      appendLog(msg, 'care');
+      return msg;
+    },
+    [appendLog, progress.catCare, progress.coins]
+  );
+
+  const handleBuyAccessory = useCallback(
+    (accId: PurchasableAccessoryId, equipToSymbol: string): string => {
+      const acc = ACCESSORY_MAP[accId];
+      if (!acc) return 'Không tìm thấy phụ kiện.';
+      if (progress.ownedAccessories.includes(accId)) return 'Bạn đã sở hữu phụ kiện này rồi!';
+      if (progress.coins < acc.cost) return 'Chưa đủ Xu mèo!';
+
+      setProgress((prev) => ({
+        ...prev,
+        coins: prev.coins - acc.cost,
+        ownedAccessories: [...prev.ownedAccessories, accId],
+        equippedAccessories: {
+          ...prev.equippedAccessories,
+          [equipToSymbol]: accId
+        }
+      }));
+      soundFX.playSuccess();
+      const msg = `Đã mua ${acc.name} và mặc ngay cho Mèo ${ELEMENT_MAP[equipToSymbol]?.nameVi ?? equipToSymbol}!`;
+      appendLog(msg, 'reward');
+      return msg;
+    },
+    [appendLog, progress.coins, progress.ownedAccessories]
+  );
+
+  const handleEquipAccessory = useCallback(
+    (symbol: string, accId: PurchasableAccessoryId | null) => {
+      setProgress((prev) => ({
+        ...prev,
+        equippedAccessories: {
+          ...prev.equippedAccessories,
+          [symbol]: accId
+        }
+      }));
+    },
+    []
+  );
+
+  // Chemical Reaction Handler
   const handleReactionSuccess = useCallback(
     (
       compound: CompoundDef,
@@ -205,10 +457,7 @@ export default function App() {
       midX: number,
       midY: number
     ) => {
-      const newCompoundInst = createInitialLabInstance('compound', compound.id, midX, midY);
-      newCompoundInst.bubbleText = `${compound.formula} ra đời!`;
-      newCompoundInst.bubbleUntil = performance.now() + 3400;
-
+      const newCompoundInst = createLabInstance('compound', compound.id, midX, midY);
       setInstances((prev) => [
         ...prev.filter(
           (item) =>
@@ -217,6 +466,7 @@ export default function App() {
         newCompoundInst
       ]);
       setSelectedInstanceId(newCompoundInst.instanceId);
+      setReactionHint('');
 
       setProgress((prev) => {
         const isFirst = !prev.discoveredCompounds.includes(compound.id);
@@ -231,7 +481,7 @@ export default function App() {
       });
 
       appendLog(
-        `Phản ứng thành công: ${compound.equation} — Tạo Mèo ${compound.nameVi} (${compound.formula})!`,
+        `Phản ứng thành công: ${compound.equation} — Tạo ${compound.nameVi} (${compound.formula})!`,
         'reaction'
       );
     },
@@ -257,7 +507,6 @@ export default function App() {
     [appendLog]
   );
 
-  // Mission completion reward & aftermath
   const handleMissionComplete = useCallback(
     (payload: MissionCompletePayload) => {
       setProgress((prev) => {
@@ -308,7 +557,7 @@ export default function App() {
         );
       } else {
         appendLog(
-          `Hoàn thành nhiệm vụ cùng Mèo ${payload.catSymbol}: nhận +${payload.coinsEarned} xu mèo.`,
+          `Hoàn thành nhiệm vụ cùng Mèo ${payload.catSymbol}: nhận +${payload.coinsEarned} xu.`,
           'reward'
         );
       }
@@ -316,145 +565,22 @@ export default function App() {
     [appendLog]
   );
 
-  // Care / Food / Force-Feed Handler
-  const handleBuyCare = useCallback(
-    (symbol: string, item: CareItem): string => {
-      const el = ELEMENT_MAP[symbol];
-      if (!el) return 'Không tìm thấy nguyên tố.';
-      if (progress.coins < item.cost) {
-        return 'Chưa đủ Xu mèo! Hãy làm thêm Trắc nghiệm hoặc Nhiệm vụ nhé.';
-      }
-
-      const care = progress.catCare[symbol] ?? {
-        hunger: 100,
-        injury: 0,
-        emotion: 'happy'
-      };
-
-      if (item.type === 'heal') {
-        if (care.injury <= 0) {
-          return `Mèo ${el.nameVi} đang hoàn toàn khỏe mạnh rồi!`;
-        }
-        const nextInjury = Math.max(0, care.injury - item.amount);
-        setProgress((prev) => ({
-          ...prev,
-          coins: prev.coins - item.cost,
-          catCare: {
-            ...prev.catCare,
-            [symbol]: {
-              ...care,
-              injury: nextInjury,
-              emotion: 'happy'
-            }
-          }
-        }));
-        soundFX.playSuccess();
-        const msg =
-          nextInjury === 0
-            ? `Mèo ${el.nameVi} (${symbol}) đã hồi phục hoàn toàn và sẵn sàng đi nhiệm vụ!`
-            : `Đã băng bó cho Mèo ${el.nameVi} (còn mức dưỡng thương ${nextInjury}).`;
-        appendLog(msg, 'care');
-        return msg;
-      }
-
-      // Food item — Check Force-Feeding when already full (hunger >= 90)!
-      const isAlreadyFull = care.hunger >= 90;
-      const now = performance.now();
-
-      if (isAlreadyFull) {
-        const nextEmotion: EmotionType = el.easygoing ? 'happy' : 'angry';
-        setProgress((prev) => ({
-          ...prev,
-          coins: prev.coins - item.cost,
-          catCare: {
-            ...prev.catCare,
-            [symbol]: {
-              ...care,
-              hunger: 100,
-              emotion: nextEmotion
-            }
-          }
-        }));
-
-        // Update matching live instances inside Lab so emotion & bubble react immediately!
-        setInstances((prev) =>
-          prev.map((inst) =>
-            inst.kind === 'element' && inst.key === symbol
-              ? {
-                  ...inst,
-                  emotion: nextEmotion,
-                  emotionUntil: now + 5000,
-                  bubbleText: el.easygoing
-                    ? 'No rồi nhưng mình dễ tính lắm!'
-                    : 'No căng rồi, đừng ép ăn nữa!',
-                  bubbleUntil: now + 3500
-                }
-              : inst
-          )
-        );
-
-        if (el.easygoing) {
-          soundFX.playMeow(640);
-          const msg = `Mèo ${el.nameVi} đã no nhưng vì tính cách dễ tính nên vẫn vui vẻ!`;
-          appendLog(msg, 'care');
-          return msg;
-        } else {
-          soundFX.playAngry();
-          const msg = `Bạn vừa ép Mèo ${el.nameVi} ăn khi đã no (${care.hunger}%) nên bé nổi giận rồi!`;
-          appendLog(msg, 'emotion');
-          return msg;
-        }
-      }
-
-      // Normal feeding when hungry
-      const nextHunger = Math.min(100, care.hunger + item.amount);
-      setProgress((prev) => ({
-        ...prev,
-        coins: prev.coins - item.cost,
-        catCare: {
-          ...prev.catCare,
-          [symbol]: {
-            ...care,
-            hunger: nextHunger,
-            emotion: 'happy'
-          }
-        }
-      }));
-      setInstances((prev) =>
-        prev.map((inst) =>
-          inst.kind === 'element' && inst.key === symbol
-            ? {
-                ...inst,
-                emotion: 'happy',
-                emotionUntil: now + 3500,
-                bubbleText: 'Ngon quá! Cảm ơn bạn!',
-                bubbleUntil: now + 2600
-              }
-            : inst
-        )
-      );
-      soundFX.playCoin();
-      const msg = `Đã cho Mèo ${el.nameVi} ăn ${item.name} (độ no: ${nextHunger}%).`;
-      appendLog(msg, 'care');
-      return msg;
-    },
-    [appendLog, progress.catCare, progress.coins]
-  );
-
   const handleResetProgress = () => {
     localStorage.removeItem(STORAGE_KEY);
+    localStorage.removeItem('meo_nguyen_to_lab_v1');
     setProgress(DEFAULT_PROGRESS);
-    setInstances([createInitialLabInstance('element', 'H', 360, 180)]);
+    setInstances([createLabInstance('element', 'H', 360, 180)]);
+    setFoodDrops([]);
     setSelectedInstanceId(null);
     setTemperature(25);
     setPressure(1.0);
     setEnvironment('air');
     setLabMode('observe');
     setReactionBanner(null);
-    appendLog('Đã đặt lại phòng thí nghiệm về trạng thái khởi đầu với Mèo Hiđrô (H).', 'state');
+    setReactionHint('');
+    appendLog('Đã đặt lại tiến độ về trạng thái khởi đầu với Mèo Hiđrô (H).', 'state');
   };
 
-  // Selected cat metadata for the right-side Inspector
   const selectedInst = useMemo(
     () => instances.find((i) => i.instanceId === selectedInstanceId) ?? instances[0] ?? null,
     [instances, selectedInstanceId]
@@ -475,10 +601,9 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F5F7FA] text-slate-900">
-      {/* TOP BAR — Strict 3-Zone Contract */}
+      {/* TOP BAR — Clean 3-Zone Contract */}
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-xs">
         <div className="mx-auto flex max-w-[1380px] items-center justify-between gap-8 px-4 sm:px-6 h-16">
-          {/* Zone 1: Brand wordmark (single line) */}
           <button
             onClick={() => setActiveModal(null)}
             className="flex items-center gap-2.5 font-display text-lg font-extrabold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
@@ -489,7 +614,6 @@ export default function App() {
             Mèo Nguyên Tố Lab
           </button>
 
-          {/* Zone 2: Clean single-line text nav links */}
           <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600">
             <button
               onClick={() => setActiveModal(null)}
@@ -520,11 +644,10 @@ export default function App() {
               }}
               className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
             >
-              Chăm sóc
+              Cửa hàng & Phụ kiện
             </button>
           </nav>
 
-          {/* Zone 3: 1 Primary CTA */}
           <div className="flex items-center shrink-0">
             <button
               onClick={() => setActiveModal('mission')}
@@ -537,7 +660,7 @@ export default function App() {
         </div>
       </header>
 
-      {/* Mobile quick-nav bar (compact, non-sticky to respect 15% mobile sticky cap) */}
+      {/* Mobile quick-nav */}
       <div className="flex md:hidden items-center justify-around border-b border-slate-200 bg-white px-2 py-2 text-xs font-medium text-slate-600">
         <button
           onClick={() => setActiveModal('periodic')}
@@ -558,18 +681,17 @@ export default function App() {
           }}
           className="px-2.5 py-1.5 rounded-md hover:bg-slate-100 whitespace-nowrap"
         >
-          Chăm sóc
+          Cửa hàng
         </button>
       </div>
 
-      {/* MAIN TWO-ZONE EDUCATIONAL SANDBOX */}
+      {/* MAIN TWO-ZONE SANDBOX */}
       <main className="mx-auto w-full max-w-[1380px] flex-1 px-4 sm:px-6 py-5">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* LEFT / MAIN ZONE: Interactive Lab Chamber & Cat Tray */}
+          {/* LEFT ZONE: Lab Stage + Drag Food Bar + Unlocked Tray */}
           <section className="lg:col-span-8 space-y-4">
             {/* Workspace Status & Mode Toolbar */}
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3">
-              {/* Unboxed quantitative metadata */}
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs sm:text-sm text-slate-600">
                 <span className="inline-flex items-center gap-1.5 font-semibold text-amber-700 font-mono-num">
                   <Coins className="h-4 w-4 text-amber-500" />
@@ -601,11 +723,13 @@ export default function App() {
                 </button>
               </div>
 
-              {/* Mode switch & Lab utilities */}
               <div className="flex items-center gap-2">
                 <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
                   <button
-                    onClick={() => setLabMode('observe')}
+                    onClick={() => {
+                      setLabMode('observe');
+                      setReactionHint('');
+                    }}
                     className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
                       labMode === 'observe'
                         ? 'bg-white text-slate-900 shadow-xs'
@@ -630,6 +754,7 @@ export default function App() {
                 <button
                   onClick={() => {
                     setInstances([]);
+                    setFoodDrops([]);
                     setSelectedInstanceId(null);
                   }}
                   title="Dọn sạch phòng Lab"
@@ -650,17 +775,28 @@ export default function App() {
               </div>
             </div>
 
+            {/* Reaction Condition Hint (inline, clean — no text bubble clutter on cats!) */}
+            {reactionHint && (
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+                <span className="font-medium">Gợi ý phản ứng: {reactionHint}</span>
+                <button
+                  onClick={() => setReactionHint('')}
+                  className="text-amber-700 font-semibold hover:text-amber-950"
+                >
+                  Đóng
+                </button>
+              </div>
+            )}
+
             {/* Reaction Discovery Banner */}
             {reactionBanner && (
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sky-200 bg-sky-50 px-4 py-3">
                 <div className="flex items-center gap-3">
                   <CatAvatarSvg
-                    symbol={reactionBanner.compound.formula}
                     color={reactionBanner.compound.color}
                     secondaryColor={reactionBanner.compound.secondaryColor}
                     bellyColor={reactionBanner.compound.bellyColor}
-                    hasFangs={reactionBanner.compound.hasFangs}
-                    size={46}
+                    size={48}
                   />
                   <div>
                     <div className="text-xs font-bold text-sky-800">
@@ -691,7 +827,10 @@ export default function App() {
             {/* RECTANGULAR INTERACTIVE LAB CANVAS */}
             <LabCanvas
               instances={instances}
-              onInstancesChange={setInstances}
+              foodDrops={foodDrops}
+              onFoodDropsChange={setFoodDrops}
+              onFeedCatWithFood={handleFeedCatWithFoodDrop}
+              onDropFoodFromTray={handleDropFoodFromTray}
               selectedInstanceId={selectedInstanceId}
               onSelectInstance={setSelectedInstanceId}
               temperature={temperature}
@@ -699,9 +838,61 @@ export default function App() {
               environment={environment}
               labMode={labMode}
               catCare={progress.catCare}
+              equippedAccessories={progress.equippedAccessories}
               onReactionSuccess={handleReactionSuccess}
+              onReactionHint={(hint) => setReactionHint(hint)}
               onEmotionEvent={handleEmotionEvent}
             />
+
+            {/* DRAG-TO-FEED FOOD BAR */}
+            <div className="rounded-xl border border-slate-200 bg-white px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-xs text-slate-700">
+                <Utensils className="h-4 w-4 text-sky-600 shrink-0" />
+                <span>
+                  <strong>Cho ăn kéo thả:</strong> Kéo món ăn lên chú mèo trong Lab (hoặc nhấn
+                  để đặt đĩa thức ăn vào Lab rồi kéo vào mèo)
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {FOOD_ITEMS.map((food) => {
+                  const qty = progress.foodInventory[food.id] ?? 0;
+                  return (
+                    <button
+                      key={food.id}
+                      draggable={qty > 0}
+                      disabled={qty <= 0}
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData('text/meo-food', food.id);
+                      }}
+                      onClick={() => spawnFoodInLab(food.id)}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                        qty > 0
+                          ? 'border-slate-200 bg-slate-50 text-slate-800 hover:border-sky-400 hover:bg-sky-50 cursor-grab active:cursor-grabbing'
+                          : 'border-slate-100 bg-slate-50/50 text-slate-400 cursor-not-allowed'
+                      }`}
+                    >
+                      <span
+                        className="h-2.5 w-2.5 rounded-full shrink-0"
+                        style={{ backgroundColor: food.color }}
+                      />
+                      <span>{food.name}</span>
+                      <span className="font-mono-num text-sky-700">×{qty}</span>
+                    </button>
+                  );
+                })}
+
+                <button
+                  onClick={() => {
+                    setCareInitialSymbol(selectedElement?.symbol);
+                    setActiveModal('care');
+                  }}
+                  className="text-xs font-semibold text-sky-700 hover:text-sky-900 px-2 py-1 whitespace-nowrap"
+                >
+                  + Mua thêm
+                </button>
+              </div>
+            </div>
 
             {/* UNLOCKED ELEMENT & COMPOUND TRAY */}
             <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
@@ -711,8 +902,8 @@ export default function App() {
                     Khay Mèo Đã Mở Khóa
                   </h2>
                   <p className="text-xs text-slate-500">
-                    Nhấn vào bất kỳ chú mèo nào để thả vào Phòng Thí Nghiệm (có thể thả nhiều bé
-                    cùng lúc để quan sát tương tác hoặc phản ứng)
+                    Nhấn vào chú mèo để thả vào Phòng Thí Nghiệm (nhớ nhận diện bằng màu sắc đơn
+                    chất & phụ kiện nhé!)
                   </p>
                 </div>
                 <button
@@ -724,7 +915,6 @@ export default function App() {
                 </button>
               </div>
 
-              {/* Element Cats Row */}
               <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-6 gap-2.5">
                 {progress.unlockedElements.map((sym) => {
                   const el = ELEMENT_MAP[sym];
@@ -751,22 +941,27 @@ export default function App() {
                       }`}
                     >
                       <CatAvatarSvg
-                        symbol={el.symbol}
                         color={el.color}
                         secondaryColor={el.secondaryColor}
                         bellyColor={el.bellyColor}
-                        hasFangs={el.hasFangs}
+                        hasEyelashes={el.hasEyelashes}
+                        innateAccessory={el.innateAccessory}
+                        equippedAccessory={progress.equippedAccessories[sym] ?? null}
+                        isCarbonSplit={el.isCarbonSplit}
+                        heightScale={el.heightScale}
                         physicalState={pState}
                         emotion={care.emotion}
                         injured={care.injury > 0}
-                        size={46}
+                        size={48}
                       />
                       <div className="text-xs font-semibold text-slate-900 mt-1 truncate w-full">
                         {el.nameVi}
                       </div>
                       <div className="text-[11px] text-slate-500 truncate w-full">
-                        {care.injury > 0
-                          ? 'Dưỡng thương'
+                        {care.injury >= 2
+                          ? 'Thương nặng'
+                          : care.injury === 1
+                          ? 'Hơi buồn'
                           : care.hunger < 35
                           ? 'Đói bụng'
                           : inLab
@@ -777,7 +972,6 @@ export default function App() {
                   );
                 })}
 
-                {/* Quick unlock prompt card if still locked elements remain */}
                 {progress.unlockedElements.length < ELEMENTS.length && (
                   <button
                     onClick={() => setActiveModal('mission')}
@@ -790,7 +984,6 @@ export default function App() {
                 )}
               </div>
 
-              {/* Discovered Compounds mini-tray */}
               {progress.discoveredCompounds.length > 0 && (
                 <div className="pt-2 border-t border-slate-100">
                   <div className="text-xs font-semibold text-slate-600 mb-2">
@@ -807,12 +1000,10 @@ export default function App() {
                           className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-800 hover:border-sky-400 hover:bg-sky-50 transition-colors"
                         >
                           <CatAvatarSvg
-                            symbol={comp.formula}
                             color={comp.color}
                             secondaryColor={comp.secondaryColor}
                             bellyColor={comp.bellyColor}
-                            hasFangs={comp.hasFangs}
-                            size={24}
+                            size={26}
                           />
                           <span className="font-mono-num">{comp.formula}</span>
                           <span className="text-slate-500 font-normal">{comp.nameVi}</span>
@@ -825,7 +1016,7 @@ export default function App() {
             </div>
           </section>
 
-          {/* RIGHT ZONE: Environment Controls, Selected Cat Inspector & Lab Log */}
+          {/* RIGHT ZONE: Environment Controls, Inspector & Log */}
           <aside className="lg:col-span-4 space-y-4">
             {/* Environment Control Deck */}
             <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-5">
@@ -845,7 +1036,7 @@ export default function App() {
                 </button>
               </div>
 
-              {/* Temperature Slider */}
+              {/* Temperature */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between text-xs">
                   <label
@@ -899,7 +1090,7 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Pressure Slider */}
+              {/* Pressure */}
               <div className="space-y-2 pt-3 border-t border-slate-100">
                 <div className="flex items-center justify-between text-xs">
                   <label
@@ -944,7 +1135,7 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Environment Selector */}
+              {/* Environment */}
               <div className="space-y-2 pt-3 border-t border-slate-100">
                 <div className="text-xs font-semibold text-slate-700">Môi trường buồng Lab</div>
                 <div className="grid grid-cols-2 gap-2">
@@ -996,11 +1187,14 @@ export default function App() {
                 <>
                   <div className="flex items-center gap-3.5">
                     <CatAvatarSvg
-                      symbol={selectedElement.symbol}
                       color={selectedElement.color}
                       secondaryColor={selectedElement.secondaryColor}
                       bellyColor={selectedElement.bellyColor}
-                      hasFangs={selectedElement.hasFangs}
+                      hasEyelashes={selectedElement.hasEyelashes}
+                      innateAccessory={selectedElement.innateAccessory}
+                      equippedAccessory={progress.equippedAccessories[selectedElement.symbol] ?? null}
+                      isCarbonSplit={selectedElement.isCarbonSplit}
+                      heightScale={selectedElement.heightScale}
                       physicalState={computePhysicalState(
                         selectedElement.meltingPoint,
                         selectedElement.boilingPoint,
@@ -1009,7 +1203,7 @@ export default function App() {
                       )}
                       emotion={selectedInst.emotion}
                       injured={selectedCare.injury > 0}
-                      size={66}
+                      size={70}
                     />
                     <div className="min-w-0">
                       <div className="font-display text-lg font-bold text-slate-900 leading-tight">
@@ -1024,12 +1218,14 @@ export default function App() {
                             pressure
                           )
                         )}{' '}
-                        · {getEmotionLabelVi(selectedInst.emotion)}
+                        · {getEmotionLabelVi(selectedCare.injury > 0 ? 'sad' : selectedInst.emotion)}
                       </div>
                       <div className="text-[11px] text-slate-500 mt-0.5 font-mono-num">
                         No: {selectedCare.hunger}% ·{' '}
-                        {selectedCare.injury > 0
-                          ? `Dưỡng thương (${selectedCare.injury})`
+                        {selectedCare.injury >= 2
+                          ? `Thương nặng (${selectedCare.injury})`
+                          : selectedCare.injury === 1
+                          ? 'Bị thương nhẹ (1)'
                           : 'Khỏe mạnh'}
                       </div>
                     </div>
@@ -1048,14 +1244,16 @@ export default function App() {
                     </div>
                   )}
 
-                  {/* Quick Care Actions */}
                   <div className="flex items-center gap-2 pt-1">
                     <button
-                      onClick={() => handleBuyCare(selectedElement.symbol, CARE_ITEMS[0])}
+                      onClick={() => {
+                        setCareInitialSymbol(selectedElement.symbol);
+                        setActiveModal('accessories');
+                      }}
                       className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 transition-colors whitespace-nowrap"
                     >
-                      <Utensils className="h-3.5 w-3.5 text-sky-600" />
-                      Cho ăn (15 xu)
+                      <ShoppingBag className="h-3.5 w-3.5 text-sky-600" />
+                      Mặc phụ kiện
                     </button>
                     <button
                       onClick={() => {
@@ -1073,18 +1271,16 @@ export default function App() {
                 <>
                   <div className="flex items-center gap-3.5">
                     <CatAvatarSvg
-                      symbol={selectedCompound.formula}
                       color={selectedCompound.color}
                       secondaryColor={selectedCompound.secondaryColor}
                       bellyColor={selectedCompound.bellyColor}
-                      hasFangs={selectedCompound.hasFangs}
                       physicalState={computePhysicalState(
                         selectedCompound.meltingPoint,
                         selectedCompound.boilingPoint,
                         temperature,
                         pressure
                       )}
-                      size={66}
+                      size={70}
                     />
                     <div>
                       <div className="font-display text-lg font-bold text-slate-900">
@@ -1139,7 +1335,7 @@ export default function App() {
         </div>
       </main>
 
-      {/* Quiet Footer */}
+      {/* Footer */}
       <footer className="border-t border-slate-200 bg-white mt-6">
         <div className="mx-auto max-w-[1380px] px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
           <span>
@@ -1160,6 +1356,7 @@ export default function App() {
         <MissionModal
           unlockedElements={progress.unlockedElements}
           catCare={progress.catCare}
+          equippedAccessories={progress.equippedAccessories}
           onClose={() => setActiveModal(null)}
           onComplete={handleMissionComplete}
           onOpenCare={() => {
@@ -1174,6 +1371,7 @@ export default function App() {
           initialTab={activeModal === 'compounds' ? 'compounds' : 'elements'}
           unlockedElements={progress.unlockedElements}
           discoveredCompounds={progress.discoveredCompounds}
+          equippedAccessories={progress.equippedAccessories}
           temperature={temperature}
           pressure={pressure}
           onClose={() => setActiveModal(null)}
@@ -1182,14 +1380,21 @@ export default function App() {
         />
       )}
 
-      {activeModal === 'care' && (
+      {(activeModal === 'care' || activeModal === 'accessories') && (
         <ShopCareModal
           coins={progress.coins}
           unlockedElements={progress.unlockedElements}
           catCare={progress.catCare}
+          foodInventory={progress.foodInventory}
+          ownedAccessories={progress.ownedAccessories}
+          equippedAccessories={progress.equippedAccessories}
           initialSymbol={careInitialSymbol}
+          initialTab={activeModal === 'accessories' ? 'accessories' : 'care'}
           onClose={() => setActiveModal(null)}
-          onBuyCare={handleBuyCare}
+          onBuyFood={handleBuyFood}
+          onHealCat={handleHealCat}
+          onBuyAccessory={handleBuyAccessory}
+          onEquipAccessory={handleEquipAccessory}
           onOpenMissionForCoins={() => setActiveModal('mission')}
         />
       )}

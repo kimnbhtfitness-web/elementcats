@@ -1,12 +1,20 @@
-import React from 'react';
-import { EmotionType, PhysicalState } from '../types';
+import React, { useId } from 'react';
+import {
+  EmotionType,
+  InnateAccessory,
+  PhysicalState,
+  PurchasableAccessoryId
+} from '../types';
 
 interface CatAvatarSvgProps {
-  symbol: string;
   color: string;
   secondaryColor: string;
   bellyColor?: string;
-  hasFangs?: boolean;
+  hasEyelashes?: boolean;
+  innateAccessory?: InnateAccessory;
+  equippedAccessory?: PurchasableAccessoryId | null;
+  isCarbonSplit?: boolean;
+  heightScale?: number;
   physicalState?: PhysicalState;
   emotion?: EmotionType;
   injured?: boolean;
@@ -16,11 +24,14 @@ interface CatAvatarSvgProps {
 }
 
 export const CatAvatarSvg: React.FC<CatAvatarSvgProps> = ({
-  symbol,
   color,
   secondaryColor,
   bellyColor = '#F8FAFC',
-  hasFangs = false,
+  hasEyelashes = false,
+  innateAccessory = 'none',
+  equippedAccessory = null,
+  isCarbonSplit = false,
+  heightScale = 1,
   physicalState = 'solid',
   emotion = 'happy',
   injured = false,
@@ -28,25 +39,27 @@ export const CatAvatarSvg: React.FC<CatAvatarSvgProps> = ({
   size = 64,
   className = ''
 }) => {
+  const uid = useId().replace(/:/g, '');
+
   if (locked) {
     return (
       <svg
         width={size}
         height={size}
-        viewBox="0 0 100 100"
+        viewBox="0 0 110 120"
         className={className}
         aria-label="Nguyên tố chưa mở khóa"
       >
         <path
-          d="M24 38 L22 14 L42 26 Q50 24 58 26 L78 14 L76 38 Q84 48 82 64 Q80 86 50 86 Q20 86 18 64 Q16 48 24 38 Z"
+          d="M32 40 L29 18 L46 29 Q55 27 64 29 L81 18 L78 40 Q86 48 84 62 Q82 72 72 75 L74 98 Q74 106 66 106 L62 106 L60 95 L50 95 L48 106 L44 106 Q36 106 36 98 L38 75 Q28 72 26 62 Q24 48 32 40 Z"
           fill="#CBD5E1"
           stroke="#94A3B8"
           strokeWidth="2.5"
           strokeLinejoin="round"
         />
         <text
-          x="50"
-          y="63"
+          x="55"
+          y="69"
           textAnchor="middle"
           fill="#475569"
           fontSize="30"
@@ -59,245 +72,388 @@ export const CatAvatarSvg: React.FC<CatAvatarSvgProps> = ({
     );
   }
 
+  // If injured, force sad face (NO bandage!)
+  const activeEmotion: EmotionType = injured ? 'sad' : emotion;
   const isGas = physicalState === 'gas';
   const isLiquid = physicalState === 'liquid';
-  const symbolFontSize = symbol.length >= 4 ? 13 : symbol.length === 3 ? 15 : 18;
+  const earDrop = activeEmotion === 'sad' || activeEmotion === 'scared' ? 5 : 0;
+  const extraH = heightScale > 1 ? 8 : 0; // Taller torso/legs for Calcium
 
   return (
     <svg
       width={size}
       height={size}
-      viewBox="0 0 100 100"
+      viewBox="0 0 110 122"
       className={className}
-      aria-label={`Mèo nguyên tố ${symbol}`}
+      aria-label="Mèo nguyên tố"
     >
-      {/* Gas floating aura */}
+      <defs>
+        {isCarbonSplit && (
+          <clipPath id={`carbon-diamond-${uid}`}>
+            {/* Diamond occupies ~36% on the right; graphite occupies ~64% on the left */}
+            <rect x="64" y="0" width="50" height="122" />
+          </clipPath>
+        )}
+      </defs>
+
+      {/* Gas wispy aura */}
       {isGas && (
-        <g opacity="0.45">
-          <circle
-            cx="50"
-            cy="52"
-            r="43"
-            fill={color}
-            opacity="0.22"
-          />
-          <circle
-            cx="20"
-            cy="24"
-            r="5"
-            fill={color}
-            opacity="0.55"
-          />
-          <circle
-            cx="84"
-            cy="30"
-            r="4"
-            fill={color}
-            opacity="0.45"
-          />
-          <circle
-            cx="78"
-            cy="82"
-            r="5.5"
-            fill={color}
-            opacity="0.4"
-          />
+        <g opacity="0.55">
+          <ellipse cx="55" cy="64" rx="44" ry="44" fill={color} stroke={secondaryColor} strokeWidth="1" strokeDasharray="4 4" opacity="0.45" />
+          <circle cx="18" cy="34" r="4.5" fill={secondaryColor} opacity="0.28" />
+          <circle cx="92" cy="40" r="3.8" fill={secondaryColor} opacity="0.25" />
+          <circle cx="88" cy="96" r="4.8" fill={secondaryColor} opacity="0.22" />
         </g>
       )}
 
-      {/* Liquid puddle base */}
+      {/* Liquid soft puddle beneath feet */}
       {isLiquid && (
         <ellipse
-          cx="50"
-          cy="86"
-          rx="36"
-          ry="7.5"
-          fill={color}
-          opacity="0.45"
-        />
-      )}
-
-      {/* Tail */}
-      <path
-        d={
-          emotion === 'angry'
-            ? 'M78 72 Q94 64 90 42'
-            : isGas
-            ? 'M76 70 Q92 60 85 44 Q80 34 90 28'
-            : 'M76 74 Q92 72 88 54'
-        }
-        fill="none"
-        stroke={secondaryColor}
-        strokeWidth="6.5"
-        strokeLinecap="round"
-      />
-
-      {/* Main Cat Silhouette */}
-      {isLiquid ? (
-        <path
-          d="M25 36 L22 14 L41 26 Q50 24 59 26 L78 14 L75 36 Q84 48 84 68 Q84 85 68 85 Q58 88 50 85 Q42 88 32 85 Q16 85 16 68 Q16 48 25 36 Z"
+          cx="55"
+          cy={109 + extraH * 0.4}
+          rx="34"
+          ry="7"
           fill={color}
           stroke={secondaryColor}
-          strokeWidth="2.8"
-          strokeLinejoin="round"
-        />
-      ) : (
-        <path
-          d="M25 37 L22 14 L42 26 Q50 24 58 26 L78 14 L75 37 Q83 48 81 66 Q79 86 50 86 Q21 86 19 66 Q17 48 25 37 Z"
-          fill={color}
-          stroke={secondaryColor}
-          strokeWidth="2.8"
-          strokeLinejoin="round"
-          opacity={isGas ? 0.92 : 1}
-        />
-      )}
-
-      {/* Inner ears */}
-      <polygon points="27,21 37,27 28,34" fill={bellyColor} opacity="0.85" />
-      <polygon points="73,21 63,27 72,34" fill={bellyColor} opacity="0.85" />
-
-      {/* Glossy sheen for liquid / solid metallic glint */}
-      {isLiquid && (
-        <ellipse
-          cx="34"
-          cy="44"
-          rx="5"
-          ry="8"
-          transform="rotate(-18 34 44)"
-          fill="#FFFFFF"
+          strokeWidth="1.2"
           opacity="0.55"
         />
       )}
 
-      {/* Belly patch with chemical symbol */}
-      <ellipse
-        cx="50"
-        cy="70"
-        rx="20"
-        ry="13"
-        fill={bellyColor}
-        stroke={secondaryColor}
-        strokeWidth="1.5"
-      />
-      <text
-        x="50"
-        y="75"
-        textAnchor="middle"
-        fill="#0F172A"
-        fontSize={symbolFontSize}
-        fontWeight="700"
-        fontFamily="IBM Plex Mono, monospace"
-      >
-        {symbol}
-      </text>
-
-      {/* Cheek blush */}
-      {emotion === 'happy' && (
-        <>
-          <ellipse cx="31" cy="52" rx="4.5" ry="2.6" fill="#FB7185" opacity="0.45" />
-          <ellipse cx="69" cy="52" rx="4.5" ry="2.6" fill="#FB7185" opacity="0.45" />
-        </>
-      )}
-
-      {/* Whiskers */}
-      <g stroke={secondaryColor} strokeWidth="1.5" strokeLinecap="round" opacity="0.7">
-        <line x1="14" y1="48" x2="24" y2="50" />
-        <line x1="14" y1="54" x2="24" y2="54" />
-        <line x1="86" y1="48" x2="76" y2="50" />
-        <line x1="86" y1="54" x2="76" y2="54" />
-      </g>
-
-      {/* Eyes by emotion */}
-      {emotion === 'happy' && (
-        <g stroke="#0F172A" strokeWidth="2.6" strokeLinecap="round" fill="none">
-          <path d="M33 46 Q38 40 43 46" />
-          <path d="M57 46 Q62 40 67 46" />
-        </g>
-      )}
-
-      {emotion === 'sad' && (
-        <g>
-          <circle cx="38" cy="46" r="3.4" fill="#0F172A" />
-          <circle cx="62" cy="46" r="3.4" fill="#0F172A" />
-          <circle cx="36.8" cy="44.8" r="1.2" fill="#FFFFFF" />
-          <circle cx="60.8" cy="44.8" r="1.2" fill="#FFFFFF" />
-          <path d="M32 41 L42 43" stroke="#0F172A" strokeWidth="2" strokeLinecap="round" />
-          <path d="M68 41 L58 43" stroke="#0F172A" strokeWidth="2" strokeLinecap="round" />
-          {/* Tear drop */}
-          <path d="M34 51 Q32 56 35 56 Q38 56 36 51 Z" fill="#38BDF8" />
-        </g>
-      )}
-
-      {emotion === 'angry' && (
-        <g>
-          <circle cx="38" cy="47" r="3.2" fill="#0F172A" />
-          <circle cx="62" cy="47" r="3.2" fill="#0F172A" />
-          <path d="M32 40 L44 44" stroke="#0F172A" strokeWidth="2.6" strokeLinecap="round" />
-          <path d="M68 40 L56 44" stroke="#0F172A" strokeWidth="2.6" strokeLinecap="round" />
-          {/* Little anger mark */}
-          <path d="M77 24 L82 29 M82 24 L77 29" stroke="#DC2626" strokeWidth="2.2" strokeLinecap="round" />
-        </g>
-      )}
-
-      {emotion === 'scared' && (
-        <g>
-          <circle cx="38" cy="46" r="5" fill="#FFFFFF" stroke="#0F172A" strokeWidth="1.8" />
-          <circle cx="62" cy="46" r="5" fill="#FFFFFF" stroke="#0F172A" strokeWidth="1.8" />
-          <circle cx="38" cy="46" r="1.8" fill="#0F172A" />
-          <circle cx="62" cy="46" r="1.8" fill="#0F172A" />
-          {/* Sweat drop */}
-          <path d="M74 34 Q71 41 75 41 Q79 41 76 34 Z" fill="#38BDF8" />
-        </g>
-      )}
-
-      {/* Nose & Mouth (with cute mischievous fangs for toxic/reactive elements!) */}
-      <polygon points="48,50 52,50 50,52.5" fill="#0F172A" />
-
-      {emotion === 'sad' ? (
-        <path d="M45 56 Q50 52.5 55 56" fill="none" stroke="#0F172A" strokeWidth="2" strokeLinecap="round" />
-      ) : emotion === 'scared' ? (
-        <ellipse cx="50" cy="56" rx="3.4" ry="2.6" fill="#0F172A" />
-      ) : hasFangs ? (
-        <g>
-          <path
-            d="M42 53 Q50 58 58 53"
-            fill="none"
-            stroke="#0F172A"
-            strokeWidth="2.1"
-            strokeLinecap="round"
-          />
-          {/* Cute twin fangs */}
-          <polygon points="44.5,54.5 47.2,54.8 45.8,59" fill="#FFFFFF" stroke="#0F172A" strokeWidth="0.9" />
-          <polygon points="55.5,54.5 52.8,54.8 54.2,59" fill="#FFFFFF" stroke="#0F172A" strokeWidth="0.9" />
-        </g>
-      ) : emotion === 'angry' ? (
-        <path d="M45 56 Q50 53 55 56" fill="none" stroke="#0F172A" strokeWidth="2.2" strokeLinecap="round" />
-      ) : (
+      {/* Hero Cape behind body */}
+      {equippedAccessory === 'cape_hero' && (
         <path
-          d="M44 53 Q47 56.5 50 53.5 Q53 56.5 56 53"
-          fill="none"
-          stroke="#0F172A"
+          d={`M35 ${68 - extraH * 0.3} L20 ${106 + extraH * 0.4} Q55 ${112 + extraH * 0.4} 90 ${106 + extraH * 0.4} L75 ${68 - extraH * 0.3} Z`}
+          fill="#DC2626"
+          stroke="#991B1B"
           strokeWidth="2"
-          strokeLinecap="round"
+          strokeLinejoin="round"
         />
       )}
 
-      {/* Injured bandage plaster */}
-      {injured && (
-        <g transform="translate(59 27) rotate(22)">
+      {/* Calm, stationary curved tail */}
+      <path
+        d={`M72 ${86 + extraH * 0.3} Q91 ${84 + extraH * 0.3} 89 ${66 + extraH * 0.2}`}
+        fill="none"
+        stroke={secondaryColor}
+        strokeWidth="6"
+        strokeLinecap="round"
+      />
+
+      {/* === BODY + 4 LIMBS + HEAD (Base Graphite/Main Color) === */}
+      <g>
+        {/* Back/Bottom Legs (Feet) */}
+        <rect
+          x="39"
+          y={91 + extraH * 0.3}
+          width="11"
+          height={17 + extraH * 0.5}
+          rx="5.5"
+          fill={color}
+          stroke={secondaryColor}
+          strokeWidth="2.4"
+        />
+        <rect
+          x="60"
+          y={91 + extraH * 0.3}
+          width="11"
+          height={17 + extraH * 0.5}
+          rx="5.5"
+          fill={color}
+          stroke={secondaryColor}
+          strokeWidth="2.4"
+        />
+
+        {/* Torso / Body */}
+        <rect
+          x="34"
+          y={64 - extraH * 0.3}
+          width="42"
+          height={35 + extraH * 0.8}
+          rx="16"
+          fill={color}
+          stroke={secondaryColor}
+          strokeWidth="2.6"
+          opacity={isGas ? 0.9 : 1}
+        />
+
+        {/* Clean plain belly oval (NO formula text!) */}
+        <ellipse
+          cx="55"
+          cy={83 + extraH * 0.1}
+          rx="13"
+          ry={11 + extraH * 0.25}
+          fill={bellyColor}
+          opacity="0.72"
+        />
+
+        {/* Arms / Front Paws */}
+        <rect
+          x="24"
+          y={68 - extraH * 0.2}
+          width="11"
+          height={20 + extraH * 0.2}
+          rx="5.5"
+          transform={`rotate(16 29 ${76 - extraH * 0.2})`}
+          fill={color}
+          stroke={secondaryColor}
+          strokeWidth="2.4"
+        />
+        <rect
+          x="75"
+          y={68 - extraH * 0.2}
+          width="11"
+          height={20 + extraH * 0.2}
+          rx="5.5"
+          transform={`rotate(-16 81 ${76 - extraH * 0.2})`}
+          fill={color}
+          stroke={secondaryColor}
+          strokeWidth="2.4"
+        />
+
+        {/* Cat Head + Ears */}
+        <path
+          d={`M30 ${42 - extraH * 0.4} L${27 - earDrop * 0.4} ${19 + earDrop - extraH * 0.4} L46 ${29 - extraH * 0.4} Q55 ${27 - extraH * 0.4} 64 ${29 - extraH * 0.4} L${83 + earDrop * 0.4} ${19 + earDrop - extraH * 0.4} L80 ${42 - extraH * 0.4} Q86 ${52 - extraH * 0.4} 82 ${62 - extraH * 0.4} Q75 ${72 - extraH * 0.4} 55 ${72 - extraH * 0.4} Q35 ${72 - extraH * 0.4} 28 ${62 - extraH * 0.4} Q24 ${52 - extraH * 0.4} 30 ${42 - extraH * 0.4} Z`}
+          fill={color}
+          stroke={secondaryColor}
+          strokeWidth="2.6"
+          strokeLinejoin="round"
+          opacity={isGas ? 0.92 : 1}
+        />
+
+        {/* Inner ears */}
+        <polygon
+          points={`32,${25 + earDrop - extraH * 0.4} 42,${30 - extraH * 0.4} 33,${38 - extraH * 0.4}`}
+          fill={bellyColor}
+          opacity="0.82"
+        />
+        <polygon
+          points={`78,${25 + earDrop - extraH * 0.4} 68,${30 - extraH * 0.4} 77,${38 - extraH * 0.4}`}
+          fill={bellyColor}
+          opacity="0.82"
+        />
+      </g>
+
+      {/* CARBON SPECIAL: ~36% Diamond Crystal right half (graphite >50% on left!) */}
+      {isCarbonSplit && (
+        <g clipPath={`url(#carbon-diamond-${uid})`}>
           <rect
-            x="0"
-            y="0"
-            width="17"
-            height="7"
-            rx="3.2"
-            fill="#FEF3C7"
-            stroke="#D97706"
-            strokeWidth="1.2"
+            x="60"
+            y={91 + extraH * 0.3}
+            width="11"
+            height={17 + extraH * 0.5}
+            rx="5.5"
+            fill="#E0F2FE"
+            stroke="#0284C7"
+            strokeWidth="2.2"
           />
-          <rect x="6" y="1" width="5" height="5" fill="#FDE68A" />
-          <circle cx="3" cy="3.5" r="0.8" fill="#B45309" />
-          <circle cx="14" cy="3.5" r="0.8" fill="#B45309" />
+          <rect
+            x="34"
+            y={64 - extraH * 0.3}
+            width="42"
+            height={35 + extraH * 0.8}
+            rx="16"
+            fill="#E0F2FE"
+            stroke="#0284C7"
+            strokeWidth="2.4"
+          />
+          <rect
+            x="75"
+            y={68 - extraH * 0.2}
+            width="11"
+            height={20 + extraH * 0.2}
+            rx="5.5"
+            transform={`rotate(-16 81 ${76 - extraH * 0.2})`}
+            fill="#E0F2FE"
+            stroke="#0284C7"
+            strokeWidth="2.2"
+          />
+          <path
+            d={`M30 ${42 - extraH * 0.4} L${27 - earDrop * 0.4} ${19 + earDrop - extraH * 0.4} L46 ${29 - extraH * 0.4} Q55 ${27 - extraH * 0.4} 64 ${29 - extraH * 0.4} L${83 + earDrop * 0.4} ${19 + earDrop - extraH * 0.4} L80 ${42 - extraH * 0.4} Q86 ${52 - extraH * 0.4} 82 ${62 - extraH * 0.4} Q75 ${72 - extraH * 0.4} 55 ${72 - extraH * 0.4} Q35 ${72 - extraH * 0.4} 28 ${62 - extraH * 0.4} Q24 ${52 - extraH * 0.4} 30 ${42 - extraH * 0.4} Z`}
+            fill="#F0F9FF"
+            stroke="#0284C7"
+            strokeWidth="2.4"
+            strokeLinejoin="round"
+          />
+          {/* Crystal diamond facets */}
+          <path
+            d="M64 28 L76 42 L65 55 L82 60 M64 70 L75 84 L64 96"
+            fill="none"
+            stroke="#7DD3FC"
+            strokeWidth="1.4"
+          />
+          <polygon points="72,34 79,43 72,50 66,43" fill="#FFFFFF" opacity="0.8" />
+        </g>
+      )}
+
+      {/* Liquid highlight glint */}
+      {isLiquid && (
+        <ellipse
+          cx="38"
+          cy={46 - extraH * 0.4}
+          rx="4"
+          ry="6.5"
+          transform={`rotate(-18 38 ${46 - extraH * 0.4})`}
+          fill="#FFFFFF"
+          opacity="0.6"
+        />
+      )}
+
+      {/* Lab Scarf (Neck) */}
+      {equippedAccessory === 'scarf_lab' && (
+        <g>
+          <rect
+            x="34"
+            y={65 - extraH * 0.3}
+            width="42"
+            height="9"
+            rx="4.5"
+            fill="#0284C7"
+            stroke="#0369A1"
+            strokeWidth="1.5"
+          />
+          <path
+            d={`M64 ${72 - extraH * 0.3} L72 ${72 - extraH * 0.3} L74 ${89 - extraH * 0.3} L66 ${89 - extraH * 0.3} Z`}
+            fill="#0EA5E9"
+            stroke="#0369A1"
+            strokeWidth="1.5"
+            strokeLinejoin="round"
+          />
+        </g>
+      )}
+
+      {/* === BEAN EYES ONLY (NO MOUTH! OPEN BY DEFAULT!) === */}
+      <g transform={`translate(0 ${-extraH * 0.4})`}>
+        {/* Soft cheek blush on happy */}
+        {activeEmotion === 'happy' && (
+          <>
+            <ellipse cx="34" cy="57" rx="4" ry="2.2" fill="#FB7185" opacity="0.35" />
+            <ellipse cx="76" cy="57" rx="4" ry="2.2" fill="#FB7185" opacity="0.35" />
+          </>
+        )}
+
+        {/* Eyelashes (nữ: Li, Be, O, F, Cl, Br, Cu, As, Ag, Ra) */}
+        {hasEyelashes && (
+          <g stroke="#0F172A" strokeWidth="1.9" strokeLinecap="round">
+            <line x1="39" y1="47" x2="34.5" y2="44.5" />
+            <line x1="38.5" y1="50" x2="34" y2="49" />
+            <line x1="71" y1="47" x2="75.5" y2="44.5" />
+            <line x1="71.5" y1="50" x2="76" y2="49" />
+          </g>
+        )}
+
+        {/* Bean eyes — always open vertical oval beans! */}
+        <ellipse cx="43" cy="51" rx="3.8" ry="5.5" fill="#0F172A" />
+        <ellipse cx="67" cy="51" rx="3.8" ry="5.5" fill="#0F172A" />
+        {/* Tiny eye shine */}
+        <circle cx="41.8" cy="49" r="1.35" fill="#FFFFFF" />
+        <circle cx="65.8" cy="49" r="1.35" fill="#FFFFFF" />
+
+        {/* Expression eyebrows / markers */}
+        {activeEmotion === 'sad' && (
+          <g>
+            <path d="M36 44 L47 41.5" stroke="#0F172A" strokeWidth="2.1" strokeLinecap="round" />
+            <path d="M74 44 L63 41.5" stroke="#0F172A" strokeWidth="2.1" strokeLinecap="round" />
+            <path d="M39 58 Q37 63 40 63 Q43 63 41 58 Z" fill="#38BDF8" />
+          </g>
+        )}
+
+        {activeEmotion === 'scared' && (
+          /* Fixed scared: resembles sad, keeps same bean eyes (NOT wide!), subtle worried brow + sweat drop */
+          <g>
+            <path d="M36 43.5 Q42 41 47 40" fill="none" stroke="#0F172A" strokeWidth="2.1" strokeLinecap="round" />
+            <path d="M74 43.5 Q68 41 63 40" fill="none" stroke="#0F172A" strokeWidth="2.1" strokeLinecap="round" />
+            <path d="M78 39 Q75.5 45 78.5 45 Q81.5 45 79 39 Z" fill="#38BDF8" />
+          </g>
+        )}
+
+        {activeEmotion === 'angry' && (
+          <g>
+            <path d="M36 41 L48 45" stroke="#0F172A" strokeWidth="2.5" strokeLinecap="round" />
+            <path d="M74 41 L62 45" stroke="#0F172A" strokeWidth="2.5" strokeLinecap="round" />
+            <path d="M79 34 L84 39 M84 34 L79 39" stroke="#DC2626" strokeWidth="2" strokeLinecap="round" />
+          </g>
+        )}
+      </g>
+
+      {/* === INNATE ACCESSORIES === */}
+      {/* Prescription Glasses (Si, Al) */}
+      {innateAccessory === 'glasses' && (
+        <g transform={`translate(0 ${-extraH * 0.4})`} stroke="#1E293B" strokeWidth="2.1" fill="rgba(255,255,255,0.28)">
+          <circle cx="43" cy="51" r="8.2" />
+          <circle cx="67" cy="51" r="8.2" />
+          <line x1="51.2" y1="51" x2="58.8" y2="51" />
+          <line x1="34.8" y1="50" x2="29" y2="48" />
+          <line x1="75.2" y1="50" x2="81" y2="48" />
+        </g>
+      )}
+
+      {/* Cool Sunglasses (He, Ne) */}
+      {innateAccessory === 'sunglasses' && (
+        <g transform={`translate(0 ${-extraH * 0.4})`}>
+          <rect x="33" y="44" width="19" height="12.5" rx="4" fill="#0F172A" stroke="#334155" strokeWidth="1.6" />
+          <rect x="58" y="44" width="19" height="12.5" rx="4" fill="#0F172A" stroke="#334155" strokeWidth="1.6" />
+          <line x1="52" y1="49" x2="58" y2="49" stroke="#0F172A" strokeWidth="2.4" />
+          <line x1="37" y1="47" x2="43" y2="53" stroke="#FFFFFF" strokeWidth="1.5" opacity="0.45" />
+          <line x1="62" y1="47" x2="68" y2="53" stroke="#FFFFFF" strokeWidth="1.5" opacity="0.45" />
+        </g>
+      )}
+
+      {/* Royal Crown (Au, Ag) */}
+      {innateAccessory === 'crown' && (
+        <g transform={`translate(0 ${-extraH * 0.4})`}>
+          <path
+            d="M41 27 L43 13 L50 20 L55 10 L60 20 L67 13 L69 27 Z"
+            fill="#FACC15"
+            stroke="#A16207"
+            strokeWidth="1.8"
+            strokeLinejoin="round"
+          />
+          <circle cx="55" cy="21" r="2" fill="#DC2626" />
+          <circle cx="46" cy="22" r="1.5" fill="#0284C7" />
+          <circle cx="64" cy="22" r="1.5" fill="#0284C7" />
+        </g>
+      )}
+
+      {/* === PURCHASABLE EQUIPPED ACCESSORIES === */}
+      {equippedAccessory === 'bow_red' && (
+        <g transform={`translate(33 ${23 - extraH * 0.4}) rotate(-18)`}>
+          <path d="M0 0 L-9 -5 L-9 5 Z M0 0 L9 -5 L9 5 Z" fill="#E11D48" stroke="#9F1239" strokeWidth="1.4" strokeLinejoin="round" />
+          <circle cx="0" cy="0" r="2.8" fill="#FB7185" stroke="#9F1239" strokeWidth="1.2" />
+        </g>
+      )}
+
+      {equippedAccessory === 'flower_pin' && (
+        <g transform={`translate(75 ${26 - extraH * 0.4})`}>
+          <circle cx="0" cy="-4.5" r="3.4" fill="#FFFFFF" stroke="#CBD5E1" strokeWidth="0.9" />
+          <circle cx="4.5" cy="0" r="3.4" fill="#FFFFFF" stroke="#CBD5E1" strokeWidth="0.9" />
+          <circle cx="0" cy="4.5" r="3.4" fill="#FFFFFF" stroke="#CBD5E1" strokeWidth="0.9" />
+          <circle cx="-4.5" cy="0" r="3.4" fill="#FFFFFF" stroke="#CBD5E1" strokeWidth="0.9" />
+          <circle cx="0" cy="0" r="2.8" fill="#FACC15" />
+        </g>
+      )}
+
+      {equippedAccessory === 'beanie_blue' && (
+        <g transform={`translate(0 ${-extraH * 0.4})`}>
+          <path d="M40 29 Q55 11 70 29 Z" fill="#2563EB" stroke="#1E40AF" strokeWidth="1.8" />
+          <rect x="39" y="26" width="32" height="5.5" rx="2.5" fill="#3B82F6" stroke="#1E40AF" strokeWidth="1.4" />
+          <circle cx="55" cy="14" r="3.6" fill="#93C5FD" stroke="#1E40AF" strokeWidth="1.3" />
+        </g>
+      )}
+
+      {equippedAccessory === 'lab_goggles' && (
+        <g transform={`translate(0 ${-extraH * 0.4})`}>
+          <line x1="31" y1="35" x2="79" y2="35" stroke="#334155" strokeWidth="3.2" />
+          <rect x="36" y="29" width="16" height="11" rx="4" fill="#BAE6FD" stroke="#0284C7" strokeWidth="2" />
+          <rect x="58" y="29" width="16" height="11" rx="4" fill="#BAE6FD" stroke="#0284C7" strokeWidth="2" />
+        </g>
+      )}
+
+      {equippedAccessory === 'top_hat' && (
+        <g transform={`translate(0 ${-extraH * 0.4})`}>
+          <rect x="44" y="8" width="22" height="18" rx="2" fill="#1E293B" stroke="#0F172A" strokeWidth="1.6" />
+          <rect x="44" y="21" width="22" height="3.5" fill="#0284C7" />
+          <rect x="37" y="24.5" width="36" height="4" rx="2" fill="#1E293B" stroke="#0F172A" strokeWidth="1.5" />
         </g>
       )}
     </svg>

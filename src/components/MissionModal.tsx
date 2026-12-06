@@ -11,17 +11,26 @@ import {
   RotateCcw,
   ShieldAlert,
   Sparkles,
+  Wind,
   X,
   XCircle
 } from 'lucide-react';
 import { ELEMENT_MAP, RARITY_INFO } from '../data/elements';
 import { QUIZ_QUESTIONS } from '../data/quizzes';
-import { CatCareState, ElementCatDef, QuizQuestion } from '../types';
-import { rollElementReward } from '../utils/chemistry';
+import {
+  CatCareState,
+  DifficultyLevel,
+  ElementCatDef,
+  PurchasableAccessoryId,
+  QuizQuestion
+} from '../types';
+import { computePhysicalState, rollElementReward } from '../utils/chemistry';
+import { drawElementCatCanvas } from '../utils/drawCatCanvas';
 import { soundFX } from '../utils/sound';
 import { CatAvatarSvg } from './CatAvatarSvg';
+import { FoodHuntGame } from './FoodHuntGame';
 
-export type MissionMode = 'combined' | 'runner' | 'quiz';
+export type MissionMode = 'combined' | 'runner' | 'food_hunt' | 'quiz';
 
 export interface MissionCompletePayload {
   catSymbol: string;
@@ -38,6 +47,7 @@ export interface MissionCompletePayload {
 interface MissionModalProps {
   unlockedElements: string[];
   catCare: Record<string, CatCareState>;
+  equippedAccessories: Record<string, PurchasableAccessoryId | null>;
   onClose: () => void;
   onComplete: (payload: MissionCompletePayload) => void;
   onOpenCare: () => void;
@@ -51,7 +61,7 @@ interface RunnerObstacle {
   x: number;
   width: number;
   height: number;
-  yOffset: number; // distance above ground
+  yOffset: number;
   resolved: boolean;
 }
 
@@ -81,43 +91,54 @@ function pickRandomQuestions(count: number): QuizQuestion[] {
 export const MissionModal: React.FC<MissionModalProps> = ({
   unlockedElements,
   catCare,
+  equippedAccessories,
   onClose,
   onComplete,
   onOpenCare
 }) => {
-  const healthyUnlocked = useMemo(
-    () => unlockedElements.filter((sym) => (catCare[sym]?.injury ?? 0) === 0),
+  // New rule: ONLY blocked if injury >= 2 (lost 2+ hearts)!
+  const playableUnlocked = useMemo(
+    () => unlockedElements.filter((sym) => (catCare[sym]?.injury ?? 0) < 2),
     [unlockedElements, catCare]
   );
 
   const [selectedSymbol, setSelectedSymbol] = useState<string>(
-    healthyUnlocked[0] ?? unlockedElements[0] ?? 'H'
+    playableUnlocked[0] ?? unlockedElements[0] ?? 'H'
   );
   const [missionMode, setMissionMode] = useState<MissionMode>('combined');
+  const [difficulty, setDifficulty] = useState<DifficultyLevel>('medium');
   const [stage, setStage] = useState<
-    'setup' | 'running' | 'checkpoint_quiz' | 'pure_quiz' | 'gameover' | 'victory'
+    'setup' | 'running' | 'food_hunt' | 'checkpoint_quiz' | 'pure_quiz' | 'gameover' | 'victory'
   >('setup');
 
-  // Quiz state (used for both pure quiz and runner checkpoints)
+  // Quiz state
   const [quizPool, setQuizPool] = useState<QuizQuestion[]>([]);
   const [quizIndex, setQuizIndex] = useState(0);
   const [selectedOption, setSelectedOption] = useState<number | null>(null);
   const [quizStats, setQuizStats] = useState({ total: 0, correct: 0 });
 
-  // Runner HUD state
+  // Active cat & physical state
   const activeCat = ELEMENT_MAP[selectedSymbol] ?? ELEMENT_MAP['H'];
+  const activeRoomState = computePhysicalState(
+    activeCat.meltingPoint,
+    activeCat.boilingPoint,
+    25,
+    1
+  );
+  const canFlyInRunner = activeRoomState === 'gas';
   const maxHearts = 3 + activeCat.bonusHearts;
+
   const [hearts, setHearts] = useState(maxHearts);
   const [progressPct, setProgressPct] = useState(0);
   const [runCoins, setRunCoins] = useState(0);
   const [notice, setNotice] = useState<RunnerNotice | null>(null);
   const [victoryResult, setVictoryResult] = useState<MissionCompletePayload | null>(null);
 
-  // Runner engine refs
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const runnerRef = useRef({
-    y: 0, // height above ground
+    y: 0,
     vy: 0,
+    flyHeld: false,
     ducking: false,
     invulnUntil: 0,
     distance: 0,
@@ -138,12 +159,17 @@ export const MissionModal: React.FC<MissionModalProps> = ({
 
   const finishMission = useCallback(
     (finalCoins: number, heartsLost: number, qTotal: number, qCorrect: number) => {
+      const diffBonus = difficulty === 'hard' ? 20 : difficulty === 'medium' ? 8 : 0;
       const earnedBase =
-        missionMode === 'combined' ? 35 : missionMode === 'runner' ? 28 : 20;
+        missionMode === 'combined'
+          ? 35 + diffBonus
+          : missionMode === 'food_hunt'
+          ? 28 + diffBonus
+          : missionMode === 'runner'
+          ? 26 + diffBonus
+          : 20;
       const totalCoins = earnedBase + finalCoins + qCorrect * 8;
-      // Chance to receive a new element cat (guaranteed in combined/runner, 65% in pure quiz if ≥ 3 correct)
-      const grantElement =
-        missionMode !== 'quiz' || qCorrect >= 3;
+      const grantElement = missionMode !== 'quiz' || qCorrect >= 3;
       const drop = grantElement ? rollElementReward(unlockedElements) : null;
 
       const payload: MissionCompletePayload = {
@@ -151,7 +177,7 @@ export const MissionModal: React.FC<MissionModalProps> = ({
         mode: missionMode,
         coinsEarned: totalCoins + (drop && !drop.isNew ? 15 : 0),
         heartsLost,
-        hungerCost: missionMode === 'quiz' ? 8 : 26,
+        hungerCost: missionMode === 'quiz' ? 8 : 24,
         quizTotal: qTotal,
         quizCorrect: qCorrect,
         rewardElement: drop ? drop.element : null,
@@ -162,12 +188,12 @@ export const MissionModal: React.FC<MissionModalProps> = ({
       setStage('victory');
       onComplete(payload);
     },
-    [activeCat.symbol, missionMode, onComplete, unlockedElements]
+    [activeCat.symbol, difficulty, missionMode, onComplete, unlockedElements]
   );
 
   const startMission = () => {
     const care = catCare[selectedSymbol];
-    if (missionMode !== 'quiz' && (care?.injury ?? 0) > 0) {
+    if (missionMode !== 'quiz' && (care?.injury ?? 0) >= 2) {
       return;
     }
 
@@ -182,6 +208,11 @@ export const MissionModal: React.FC<MissionModalProps> = ({
       return;
     }
 
+    if (missionMode === 'food_hunt') {
+      setStage('food_hunt');
+      return;
+    }
+
     const totalHearts = 3 + activeCat.bonusHearts;
     setHearts(totalHearts);
     setProgressPct(0);
@@ -190,18 +221,29 @@ export const MissionModal: React.FC<MissionModalProps> = ({
     setQuizPool(pickRandomQuestions(2));
     setQuizIndex(0);
 
+    const baseSpeed = difficulty === 'easy' ? 4.3 : difficulty === 'medium' ? 5.0 : 5.9;
+    const goalDist =
+      missionMode === 'combined'
+        ? difficulty === 'hard'
+          ? 3200
+          : 2800
+        : difficulty === 'hard'
+        ? 2900
+        : 2450;
+
     runnerRef.current = {
-      y: 0,
+      y: canFlyInRunner ? 42 : 0,
       vy: 0,
+      flyHeld: false,
       ducking: false,
       invulnUntil: 0,
       distance: 0,
-      goalDistance: missionMode === 'combined' ? 2900 : 2500,
-      speed: 5.0,
+      goalDistance: goalDist,
+      speed: baseSpeed,
       hearts: totalHearts,
       maxHearts: totalHearts,
       coins: 0,
-      nextObstacleX: 480,
+      nextObstacleX: 460,
       obstacleSeq: 1,
       obstacles: [],
       pickups: [],
@@ -213,16 +255,25 @@ export const MissionModal: React.FC<MissionModalProps> = ({
     setStage('running');
   };
 
-  // Controls: Jump & Duck
-  const triggerJump = useCallback(() => {
-    const r = runnerRef.current;
-    if (stage !== 'running' || r.pausedForQuiz || r.finished) return;
-    if (r.y <= 2) {
-      r.vy = 13.4;
-      r.ducking = false;
-      soundFX.playJump();
-    }
-  }, [stage]);
+  // Controls: Jump / Fly for Gas + Duck
+  const setFlyOrJump = useCallback(
+    (pressed: boolean) => {
+      const r = runnerRef.current;
+      if (stage !== 'running' || r.pausedForQuiz || r.finished) return;
+      if (canFlyInRunner) {
+        r.flyHeld = pressed;
+        if (pressed) {
+          r.ducking = false;
+          if (r.vy < 3) soundFX.playJump();
+        }
+      } else if (pressed && r.y <= 2) {
+        r.vy = 13.4;
+        r.ducking = false;
+        soundFX.playJump();
+      }
+    },
+    [canFlyInRunner, stage]
+  );
 
   const setDucking = useCallback(
     (val: boolean) => {
@@ -232,20 +283,21 @@ export const MissionModal: React.FC<MissionModalProps> = ({
     [stage]
   );
 
-  // Keyboard bindings during obstacle runner
   useEffect(() => {
     if (stage !== 'running') return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') {
         e.preventDefault();
-        triggerJump();
+        setFlyOrJump(true);
       } else if (e.code === 'ArrowDown' || e.code === 'KeyS') {
         e.preventDefault();
         setDucking(true);
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
-      if (e.code === 'ArrowDown' || e.code === 'KeyS') {
+      if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') {
+        setFlyOrJump(false);
+      } else if (e.code === 'ArrowDown' || e.code === 'KeyS') {
         setDucking(false);
       }
     };
@@ -255,9 +307,9 @@ export const MissionModal: React.FC<MissionModalProps> = ({
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [stage, triggerJump, setDucking]);
+  }, [stage, setFlyOrJump, setDucking]);
 
-  // 2D Runner Game Loop
+  // 2D Runner Loop
   useEffect(() => {
     if (stage !== 'running') return;
     let rafId = 0;
@@ -292,9 +344,9 @@ export const MissionModal: React.FC<MissionModalProps> = ({
         obW = 48;
         obH = 42;
       } else if (kind === 'shelf') {
-        obW = 74;
+        obW = 76;
         obH = 34;
-        yOffset = 46; // hanging high obstacle -> duck under!
+        yOffset = 50;
       } else if (kind === 'water' || kind === 'acid') {
         obW = 78;
         obH = 14;
@@ -311,14 +363,13 @@ export const MissionModal: React.FC<MissionModalProps> = ({
         resolved: false
       });
 
-      // Spawn a heart or coin pickup nearby
       if (Math.random() < 0.72) {
         const wantHeart = r.hearts < r.maxHearts && Math.random() < 0.42;
         r.pickups.push({
           id: r.obstacleSeq++,
           kind: wantHeart ? 'heart' : 'coin',
           x: width + 40 + obW / 2 + (Math.random() < 0.5 ? 0 : 95),
-          y: kind === 'shelf' ? 20 : 92,
+          y: kind === 'shelf' ? 22 : canFlyInRunner ? 125 : 94,
           collected: false
         });
       }
@@ -341,37 +392,55 @@ export const MissionModal: React.FC<MissionModalProps> = ({
       }
 
       if (!r.pausedForQuiz && !r.finished) {
-        // Physics
-        r.speed = Math.min(7.2, 5.0 + (r.distance / r.goalDistance) * 1.9);
+        const baseSpeed = difficulty === 'easy' ? 4.3 : difficulty === 'medium' ? 5.0 : 5.9;
+        r.speed = Math.min(baseSpeed + 2.1, baseSpeed + (r.distance / r.goalDistance) * 1.8);
         r.distance += r.speed * dt;
         r.runPhase += 0.24 * dt;
 
-        // Gravity & Jump
-        r.y += r.vy * dt;
-        if (r.y > 0) {
-          r.vy -= 0.72 * dt;
-        }
-        if (r.y <= 0) {
-          r.y = 0;
-          r.vy = 0;
+        // Physics: Gas cats FLY smoothly; Solids/Liquids jump & land!
+        if (canFlyInRunner) {
+          if (r.flyHeld) {
+            r.vy = Math.min(5.2, r.vy + 0.65 * dt);
+          } else if (r.ducking) {
+            r.vy = Math.max(-5.5, r.vy - 0.65 * dt);
+          } else {
+            // Gentle floaty buoyancy gravity
+            r.vy = Math.max(-2.6, r.vy - 0.24 * dt);
+          }
+          r.y += r.vy * dt;
+          if (r.y < 0) {
+            r.y = 0;
+            r.vy = 0;
+          } else if (r.y > 180) {
+            r.y = 180;
+            r.vy = 0;
+          }
+        } else {
+          r.y += r.vy * dt;
+          if (r.y > 0) {
+            r.vy -= 0.72 * dt;
+          }
+          if (r.y <= 0) {
+            r.y = 0;
+            r.vy = 0;
+          }
         }
 
-        // Spawn obstacles with fair spacing
+        // Spawn obstacles
         r.nextObstacleX -= r.speed * dt;
         if (r.nextObstacleX <= 0 && r.distance < r.goalDistance - 260) {
           spawnObstacle(r);
-          r.nextObstacleX = 250 + Math.random() * 165;
+          const minGap = difficulty === 'easy' ? 290 : difficulty === 'medium' ? 245 : 200;
+          r.nextObstacleX = minGap + Math.random() * 145;
         }
 
-        // Cat hitbox
-        const catHeight = r.ducking && r.y < 5 ? 30 : 50;
-        const catWidth = 40;
+        const catHeight = r.ducking && r.y < 5 ? 30 : 48;
+        const catWidth = 38;
         const catLeft = catX - catWidth / 2;
         const catRight = catX + catWidth / 2;
         const catBottom = groundY - r.y;
         const catTop = catBottom - catHeight;
 
-        // Update Obstacles & Chemistry Collision
         for (const ob of r.obstacles) {
           ob.x -= r.speed * dt;
           if (ob.resolved) continue;
@@ -390,31 +459,27 @@ export const MissionModal: React.FC<MissionModalProps> = ({
           if (overlaps) {
             ob.resolved = true;
 
-            // Chemistry puddle rules!
             if (ob.kind === 'water') {
               if (activeCat.waterHazard === 'safe') {
                 r.coins += 3;
                 setRunCoins(r.coins);
                 soundFX.playCoin();
                 setNotice({
-                  text: `An toàn! ${activeCat.symbol} không phản ứng mạnh với nước (+3 xu)`,
+                  text: `An toàn! ${activeCat.nameVi} không phản ứng mạnh với nước (+3 xu)`,
                   tone: 'safe',
                   until: now + 2200
                 });
                 continue;
-              } else {
-                // Dangerous water reaction for alkali / reactive metals!
-                if (now > r.invulnUntil) {
-                  r.hearts = Math.max(0, r.hearts - 1);
-                  r.invulnUntil = now + 1200;
-                  setHearts(r.hearts);
-                  soundFX.playHurt();
-                  setNotice({
-                    text: `Nguy hiểm! ${activeCat.nameVi} (${activeCat.symbol}) phản ứng mạnh với nước! (-1 tim)`,
-                    tone: 'danger',
-                    until: now + 2500
-                  });
-                }
+              } else if (now > r.invulnUntil) {
+                r.hearts = Math.max(0, r.hearts - 1);
+                r.invulnUntil = now + 1200;
+                setHearts(r.hearts);
+                soundFX.playHurt();
+                setNotice({
+                  text: `Nguy hiểm! ${activeCat.nameVi} phản ứng mạnh với nước! (-1 mạng)`,
+                  tone: 'danger',
+                  until: now + 2500
+                });
               }
             } else if (ob.kind === 'acid') {
               if (activeCat.acidHazard === 'safe') {
@@ -422,40 +487,35 @@ export const MissionModal: React.FC<MissionModalProps> = ({
                 setRunCoins(r.coins);
                 soundFX.playCoin();
                 setNotice({
-                  text: `Bền vững! ${activeCat.symbol} không tan trong axit loãng (+4 xu)`,
+                  text: `Bền vững! ${activeCat.nameVi} không tan trong axit loãng (+4 xu)`,
                   tone: 'safe',
                   until: now + 2200
                 });
                 continue;
-              } else {
-                if (now > r.invulnUntil) {
-                  r.hearts = Math.max(0, r.hearts - 1);
-                  r.invulnUntil = now + 1200;
-                  setHearts(r.hearts);
-                  soundFX.playHurt();
-                  setNotice({
-                    text: `Xèo xèo! ${activeCat.nameVi} (${activeCat.symbol}) bị ăn mòn bởi axit loãng! (-1 tim)`,
-                    tone: 'danger',
-                    until: now + 2500
-                  });
-                }
-              }
-            } else {
-              // Physical lab obstacle (beaker, alcohol lamp, rack, hanging shelf)
-              if (now > r.invulnUntil) {
+              } else if (now > r.invulnUntil) {
                 r.hearts = Math.max(0, r.hearts - 1);
                 r.invulnUntil = now + 1200;
                 setHearts(r.hearts);
                 soundFX.playHurt();
                 setNotice({
-                  text:
-                    ob.kind === 'shelf'
-                      ? 'Cộc đầu vào kệ hóa chất! Nhớ bấm Cúi trượt (-1 tim)'
-                      : 'Va phải dụng cụ thí nghiệm! (-1 tim)',
+                  text: `Xèo xèo! ${activeCat.nameVi} bị ăn mòn bởi axit loãng! (-1 mạng)`,
                   tone: 'danger',
-                  until: now + 2000
+                  until: now + 2500
                 });
               }
+            } else if (now > r.invulnUntil) {
+              r.hearts = Math.max(0, r.hearts - 1);
+              r.invulnUntil = now + 1200;
+              setHearts(r.hearts);
+              soundFX.playHurt();
+              setNotice({
+                text:
+                  ob.kind === 'shelf'
+                    ? 'Va vào kệ hóa chất treo! (-1 mạng)'
+                    : 'Va phải dụng cụ thí nghiệm! (-1 mạng)',
+                tone: 'danger',
+                until: now + 2000
+              });
             }
 
             if (r.hearts <= 0) {
@@ -467,12 +527,12 @@ export const MissionModal: React.FC<MissionModalProps> = ({
         }
         r.obstacles = r.obstacles.filter((o) => o.x + o.width > -40);
 
-        // Update Pickups (Hearts & Coins)
+        // Pickups
         for (const p of r.pickups) {
           p.x -= r.speed * dt;
           if (p.collected) continue;
           const py = groundY - p.y - 14;
-          if (Math.hypot(p.x - catX, py - (catTop + catHeight / 2)) < 34) {
+          if (Math.hypot(p.x - catX, py - (catTop + catHeight / 2)) < 36) {
             p.collected = true;
             if (p.kind === 'heart') {
               if (r.hearts < r.maxHearts) {
@@ -486,11 +546,6 @@ export const MissionModal: React.FC<MissionModalProps> = ({
               } else {
                 r.coins += 5;
                 setRunCoins(r.coins);
-                setNotice({
-                  text: 'Đầy mạng! Quy đổi Trái tim thành +5 xu',
-                  tone: 'coin',
-                  until: now + 1800
-                });
               }
               soundFX.playCoin();
             } else {
@@ -505,7 +560,6 @@ export const MissionModal: React.FC<MissionModalProps> = ({
         const pct = Math.min(100, Math.round((r.distance / r.goalDistance) * 100));
         setProgressPct(pct);
 
-        // Checkpoint quizzes in Combined Mode at 40% and 78%
         if (missionMode === 'combined') {
           if (pct >= 40 && !r.checkpointsTriggered[0]) {
             r.checkpointsTriggered[0] = true;
@@ -525,7 +579,6 @@ export const MissionModal: React.FC<MissionModalProps> = ({
           }
         }
 
-        // Goal reached!
         if (r.distance >= r.goalDistance) {
           r.finished = true;
           finishMission(
@@ -538,17 +591,15 @@ export const MissionModal: React.FC<MissionModalProps> = ({
         }
       }
 
-      // === RENDER 2D LAB CORRIDOR ===
+      // === RENDER LAB RUNNER ===
       ctx.clearRect(0, 0, width, height);
 
-      // Background Lab wall
       const bgGrad = ctx.createLinearGradient(0, 0, 0, groundY);
       bgGrad.addColorStop(0, '#F8FAFC');
       bgGrad.addColorStop(1, '#E2E8F0');
       ctx.fillStyle = bgGrad;
       ctx.fillRect(0, 0, width, groundY);
 
-      // Parallax laboratory wall tiles & distant shelves
       const tileOffset = (r.distance * 0.4) % 80;
       ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
       ctx.lineWidth = 1;
@@ -558,20 +609,12 @@ export const MissionModal: React.FC<MissionModalProps> = ({
         ctx.lineTo(x, groundY);
         ctx.stroke();
       }
-      ctx.beginPath();
-      ctx.moveTo(0, 95);
-      ctx.lineTo(width, 95);
-      ctx.moveTo(0, 180);
-      ctx.lineTo(width, 180);
-      ctx.stroke();
 
-      // Lab bench track
       ctx.fillStyle = '#CBD5E1';
       ctx.fillRect(0, groundY, width, height - groundY);
       ctx.fillStyle = '#94A3B8';
       ctx.fillRect(0, groundY, width, 4);
 
-      // Goal finish line when near end
       const goalScreenX = catX + (r.goalDistance - r.distance);
       if (goalScreenX < width + 40) {
         ctx.fillStyle = '#0284C7';
@@ -585,7 +628,7 @@ export const MissionModal: React.FC<MissionModalProps> = ({
         ctx.fillText('ĐÍCH!', goalScreenX + 18, groundY - 103);
       }
 
-      // Draw Obstacles
+      // Obstacles
       for (const ob of r.obstacles) {
         const obBottom = groundY - ob.yOffset;
         const obTop = obBottom - ob.height;
@@ -594,10 +637,6 @@ export const MissionModal: React.FC<MissionModalProps> = ({
           ctx.fillStyle = '#38BDF8';
           ctx.beginPath();
           ctx.ellipse(ob.x + ob.width / 2, groundY + 1, ob.width / 2, 8, 0, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.fillStyle = '#E0F2FE';
-          ctx.beginPath();
-          ctx.ellipse(ob.x + ob.width / 2 - 8, groundY - 1, ob.width / 4, 3, 0, 0, Math.PI * 2);
           ctx.fill();
           ctx.fillStyle = '#0369A1';
           ctx.font = '700 10.5px "Plus Jakarta Sans", sans-serif';
@@ -608,20 +647,11 @@ export const MissionModal: React.FC<MissionModalProps> = ({
           ctx.beginPath();
           ctx.ellipse(ob.x + ob.width / 2, groundY + 1, ob.width / 2, 8.5, 0, 0, Math.PI * 2);
           ctx.fill();
-          // Fizzy acid bubbles
-          ctx.strokeStyle = '#4D7C0F';
-          ctx.lineWidth = 1.4;
-          const bOff = (now * 0.03) % 10;
-          ctx.beginPath();
-          ctx.arc(ob.x + 22, groundY - 4 - bOff, 2.5, 0, Math.PI * 2);
-          ctx.arc(ob.x + 52, groundY - 2 - ((bOff + 5) % 10), 2, 0, Math.PI * 2);
-          ctx.stroke();
           ctx.fillStyle = '#3F6212';
           ctx.font = '700 10.5px "Plus Jakarta Sans", sans-serif';
           ctx.textAlign = 'center';
           ctx.fillText('Axit loãng', ob.x + ob.width / 2, groundY + 22);
         } else if (ob.kind === 'beaker') {
-          // Glass Beaker
           ctx.fillStyle = 'rgba(224, 242, 254, 0.85)';
           ctx.strokeStyle = '#0284C7';
           ctx.lineWidth = 2;
@@ -629,7 +659,6 @@ export const MissionModal: React.FC<MissionModalProps> = ({
           ctx.roundRect(ob.x, obTop, ob.width, ob.height, 4);
           ctx.fill();
           ctx.stroke();
-          // Liquid inside beaker
           ctx.fillStyle = '#38BDF8';
           ctx.fillRect(ob.x + 3, obTop + ob.height * 0.45, ob.width - 6, ob.height * 0.52);
           ctx.fillStyle = '#334155';
@@ -637,7 +666,6 @@ export const MissionModal: React.FC<MissionModalProps> = ({
           ctx.textAlign = 'center';
           ctx.fillText('Cốc TT', ob.x + ob.width / 2, groundY + 20);
         } else if (ob.kind === 'lamp') {
-          // Alcohol lamp with flame
           ctx.fillStyle = '#F8FAFC';
           ctx.strokeStyle = '#475569';
           ctx.lineWidth = 2;
@@ -645,29 +673,15 @@ export const MissionModal: React.FC<MissionModalProps> = ({
           ctx.roundRect(ob.x + 3, obTop + 16, ob.width - 6, ob.height - 16, 8);
           ctx.fill();
           ctx.stroke();
-          // Flame
           ctx.fillStyle = '#F97316';
           ctx.beginPath();
-          ctx.ellipse(
-            ob.x + ob.width / 2,
-            obTop + 9,
-            6,
-            9 + Math.sin(now * 0.02) * 1.5,
-            0,
-            0,
-            Math.PI * 2
-          );
-          ctx.fill();
-          ctx.fillStyle = '#FDE047';
-          ctx.beginPath();
-          ctx.ellipse(ob.x + ob.width / 2, obTop + 11, 3, 5, 0, 0, Math.PI * 2);
+          ctx.ellipse(ob.x + ob.width / 2, obTop + 9, 6, 9, 0, 0, Math.PI * 2);
           ctx.fill();
           ctx.fillStyle = '#334155';
           ctx.font = '600 10px "Plus Jakarta Sans", sans-serif';
           ctx.textAlign = 'center';
           ctx.fillText('Đèn cồn', ob.x + ob.width / 2, groundY + 20);
         } else if (ob.kind === 'rack') {
-          // Test tube rack
           ctx.fillStyle = '#B45309';
           ctx.fillRect(ob.x, obBottom - 8, ob.width, 8);
           ctx.fillRect(ob.x + 4, obTop + 10, ob.width - 8, 5);
@@ -685,7 +699,6 @@ export const MissionModal: React.FC<MissionModalProps> = ({
           ctx.textAlign = 'center';
           ctx.fillText('Giá ống', ob.x + ob.width / 2, groundY + 20);
         } else if (ob.kind === 'shelf') {
-          // Hanging shelf (duck under!)
           ctx.fillStyle = '#475569';
           ctx.fillRect(ob.x + 12, 0, 3, obTop);
           ctx.fillRect(ob.x + ob.width - 15, 0, 3, obTop);
@@ -696,11 +709,11 @@ export const MissionModal: React.FC<MissionModalProps> = ({
           ctx.fillStyle = '#F8FAFC';
           ctx.font = '700 11px "Plus Jakarta Sans", sans-serif';
           ctx.textAlign = 'center';
-          ctx.fillText('CÚI XUỐNG!', ob.x + ob.width / 2, obTop + 21);
+          ctx.fillText('CÚI XUỐNG', ob.x + ob.width / 2, obTop + 21);
         }
       }
 
-      // Draw Pickups
+      // Pickups
       for (const p of r.pickups) {
         const py = groundY - p.y - 14 + Math.sin(now * 0.008 + p.id) * 4;
         if (p.kind === 'heart') {
@@ -729,110 +742,29 @@ export const MissionModal: React.FC<MissionModalProps> = ({
         }
       }
 
-      // Draw Running Element Cat (with visible chemical scorch / oxidation change when damaged!)
-      const damageLevel = r.maxHearts - r.hearts;
+      // Unified Element Cat in Runner (NO mouth, NO symbol on belly, NO bandage, full limbs & accessories!)
       const isInvulnBlink = now < r.invulnUntil && Math.floor(now / 80) % 2 === 0;
       if (!isInvulnBlink) {
-        ctx.save();
-        const duckScaleY = r.ducking && r.y < 5 ? 0.62 : 1;
-        const duckScaleX = r.ducking && r.y < 5 ? 1.2 : 1;
-        const bounce = r.y === 0 ? Math.abs(Math.sin(r.runPhase)) * 4 : 0;
-
-        ctx.translate(catX, groundY - r.y - 24 * duckScaleY - bounce);
-        ctx.scale(duckScaleX, duckScaleY);
-
-        // Tail
-        ctx.strokeStyle = activeCat.secondaryColor;
-        ctx.lineWidth = 5;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(-18, 10);
-        ctx.quadraticCurveTo(-32, 4 + Math.sin(r.runPhase) * 6, -28, -8);
-        ctx.stroke();
-
-        // Body
-        ctx.fillStyle = activeCat.color;
-        ctx.strokeStyle = activeCat.secondaryColor;
-        ctx.lineWidth = 2.4;
-        ctx.beginPath();
-        ctx.moveTo(-17, -10);
-        ctx.lineTo(-19, -26);
-        ctx.lineTo(-6, -18);
-        ctx.quadraticCurveTo(0, -21, 6, -18);
-        ctx.lineTo(19, -26);
-        ctx.lineTo(17, -10);
-        ctx.quadraticCurveTo(24, 2, 22, 14);
-        ctx.quadraticCurveTo(20, 24, 0, 24);
-        ctx.quadraticCurveTo(-20, 24, -22, 14);
-        ctx.quadraticCurveTo(-24, 2, -17, -10);
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-
-        // Chemical oxidation / scorch visual change when losing hearts!
-        if (damageLevel >= 1) {
-          ctx.fillStyle = 'rgba(120, 53, 15, 0.35)';
-          ctx.beginPath();
-          ctx.ellipse(-10, -4, 7, 5, 0.3, 0, Math.PI * 2);
-          ctx.fill();
-          // Small plaster bandage
-          ctx.save();
-          ctx.translate(10, -14);
-          ctx.rotate(0.35);
-          ctx.fillStyle = '#FEF3C7';
-          ctx.strokeStyle = '#D97706';
-          ctx.lineWidth = 1;
-          ctx.fillRect(-6, -2.5, 12, 5);
-          ctx.strokeRect(-6, -2.5, 12, 5);
-          ctx.restore();
-        }
-        if (damageLevel >= 2) {
-          ctx.fillStyle = 'rgba(30, 41, 59, 0.32)';
-          ctx.beginPath();
-          ctx.ellipse(11, 5, 8, 6, -0.2, 0, Math.PI * 2);
-          ctx.fill();
-        }
-
-        // Belly symbol
-        ctx.fillStyle = activeCat.bellyColor;
-        ctx.beginPath();
-        ctx.ellipse(2, 12, 13, 8.5, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#0F172A';
-        ctx.font = '700 12px "IBM Plex Mono", monospace';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(activeCat.symbol, 2, 12.5);
-
-        // Determined eyes
-        ctx.fillStyle = '#0F172A';
-        ctx.beginPath();
-        ctx.arc(-5, -4, 2.5, 0, Math.PI * 2);
-        ctx.arc(9, -4, 2.5, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Cute fangs if applicable
-        if (activeCat.hasFangs) {
-          ctx.strokeStyle = '#0F172A';
-          ctx.lineWidth = 1.6;
-          ctx.beginPath();
-          ctx.moveTo(-2, 2);
-          ctx.quadraticCurveTo(3, 5, 8, 2);
-          ctx.stroke();
-          ctx.fillStyle = '#FFFFFF';
-          ctx.beginPath();
-          ctx.moveTo(-0.5, 2.8);
-          ctx.lineTo(1.5, 3);
-          ctx.lineTo(0.5, 5.8);
-          ctx.fill();
-          ctx.beginPath();
-          ctx.moveTo(6.5, 2.8);
-          ctx.lineTo(4.5, 3);
-          ctx.lineTo(5.5, 5.8);
-          ctx.fill();
-        }
-
-        ctx.restore();
+        drawElementCatCanvas(ctx, {
+          x: catX,
+          y: groundY - r.y - 28,
+          scale: 0.85,
+          color: activeCat.color,
+          secondaryColor: activeCat.secondaryColor,
+          bellyColor: activeCat.bellyColor,
+          hasEyelashes: activeCat.hasEyelashes,
+          innateAccessory: activeCat.innateAccessory,
+          equippedAccessory: equippedAccessories[activeCat.symbol] ?? null,
+          isCarbonSplit: !!activeCat.isCarbonSplit,
+          heightScale: activeCat.heightScale ?? 1,
+          physicalState: activeRoomState,
+          emotion: r.hearts < r.maxHearts ? 'sad' : 'happy',
+          injured: r.hearts < r.maxHearts,
+          facing: 1,
+          walkPhase: r.runPhase,
+          ducking: r.ducking && r.y < 5,
+          now
+        });
       }
 
       rafId = requestAnimationFrame(tick);
@@ -840,20 +772,27 @@ export const MissionModal: React.FC<MissionModalProps> = ({
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [activeCat, finishMission, missionMode, quizStats.correct, quizStats.total, stage]);
+  }, [
+    activeCat,
+    activeRoomState,
+    canFlyInRunner,
+    difficulty,
+    equippedAccessories,
+    finishMission,
+    missionMode,
+    quizStats.correct,
+    quizStats.total,
+    stage
+  ]);
 
-  // Quiz answer handler (for both checkpoint and pure quiz)
   const currentQuestion = quizPool[quizIndex];
 
   const handleSelectOption = (optIdx: number) => {
     if (selectedOption !== null || !currentQuestion) return;
     setSelectedOption(optIdx);
     const isCorrect = optIdx === currentQuestion.correctIndex;
-    if (isCorrect) {
-      soundFX.playCoin();
-    } else {
-      soundFX.playHurt();
-    }
+    if (isCorrect) soundFX.playCoin();
+    else soundFX.playHurt();
     setQuizStats((prev) => ({
       total: prev.total + 1,
       correct: prev.correct + (isCorrect ? 1 : 0)
@@ -874,7 +813,7 @@ export const MissionModal: React.FC<MissionModalProps> = ({
           setHearts(r.hearts);
         }
         setNotice({
-          text: 'Trả lời đúng trạm kiểm tra! +10 xu và hồi phục sức bền',
+          text: 'Trả lời đúng trạm kiểm tra! +10 xu',
           tone: 'safe',
           until: performance.now() + 2400
         });
@@ -885,7 +824,6 @@ export const MissionModal: React.FC<MissionModalProps> = ({
       return;
     }
 
-    // Pure quiz progression
     if (quizIndex + 1 < quizPool.length) {
       setQuizIndex((prev) => prev + 1);
       setSelectedOption(null);
@@ -893,6 +831,8 @@ export const MissionModal: React.FC<MissionModalProps> = ({
       finishMission(0, 0, quizStats.total, quizStats.correct);
     }
   };
+
+  const activeInjury = catCare[selectedSymbol]?.injury ?? 0;
 
   return (
     <div
@@ -906,7 +846,7 @@ export const MissionModal: React.FC<MissionModalProps> = ({
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
           <div>
             <h2 className="font-display text-xl font-bold text-slate-900">
-              Nhiệm Vụ Phòng Thí Nghiệm
+              Nhiệm Vụ & Trò Chơi Phòng Lab
             </h2>
             <p className="text-sm text-slate-500">
               Kiếm Xu mèo miễn phí và mở khóa nguyên tố mới theo độ hiếm thực tế
@@ -923,37 +863,43 @@ export const MissionModal: React.FC<MissionModalProps> = ({
 
         {/* STAGE 1: SETUP */}
         {stage === 'setup' && (
-          <div className="p-6 space-y-6">
+          <div className="p-6 space-y-5">
             {/* Mode selection */}
             <div>
               <h3 className="text-sm font-semibold text-slate-800 mb-2.5">
-                1. Chọn hình thức nhiệm vụ
+                1. Chọn trò chơi / nhiệm vụ
               </h3>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 {[
                   {
                     id: 'combined' as MissionMode,
-                    title: 'Tổng hợp (Chạy + Trắc nghiệm)',
-                    desc: 'Vượt chướng ngại vật phòng Lab, giải 2 câu đố hóa học và nhận thưởng cao nhất.',
-                    reward: '35+ xu · Cơ hội mở mèo mới'
+                    title: 'Tổng hợp (Chạy + Đố)',
+                    desc: 'Vượt chướng ngại vật phòng Lab & giải 2 câu hỏi kiểm tra.',
+                    reward: '35+ xu · Mở mèo mới'
                   },
                   {
                     id: 'runner' as MissionMode,
-                    title: 'Chạy Vượt Chướng Ngại Vật',
-                    desc: 'Áp dụng tính chất hóa học để nhảy qua hoặc bước qua vũng nước, axit loãng.',
-                    reward: '28+ xu · Cơ hội mở mèo mới'
+                    title: 'Vượt Chướng Ngại Vật',
+                    desc: 'Chất khí có thể BAY! Áp dụng tính chất nước & axit loãng.',
+                    reward: '26+ xu · Mở mèo mới'
+                  },
+                  {
+                    id: 'food_hunt' as MissionMode,
+                    title: 'Tìm Thức Ăn (Trốn Ninovium)',
+                    desc: 'Di chuyển quanh map nhặt thức ăn và né nguyên tố giả Ninovium!',
+                    reward: '28+ xu · Mở mèo mới'
                   },
                   {
                     id: 'quiz' as MissionMode,
-                    title: 'Trắc Nghiệm Hóa Học 6–8',
-                    desc: 'Trả lời 5 câu hỏi vui để ôn kiến thức và kiếm Xu mèo (không mất mạng!).',
-                    reward: '20–60 xu · Thưởng mèo khi đúng ≥ 3/5'
+                    title: 'Trắc Nghiệm Lớp 6–8',
+                    desc: '5 câu hỏi nhanh kiếm Xu mèo an toàn, không lo mất mạng.',
+                    reward: '20–60 xu · Đúng ≥ 3 mở mèo'
                   }
                 ].map((m) => (
                   <button
                     key={m.id}
                     onClick={() => setMissionMode(m.id)}
-                    className={`text-left rounded-xl border p-4 transition-all ${
+                    className={`text-left rounded-xl border p-3.5 transition-all ${
                       missionMode === m.id
                         ? 'border-sky-600 bg-sky-50/70 ring-1 ring-sky-600'
                         : 'border-slate-200 bg-white hover:border-slate-300'
@@ -961,64 +907,108 @@ export const MissionModal: React.FC<MissionModalProps> = ({
                   >
                     <div className="font-semibold text-slate-900 text-sm mb-1">{m.title}</div>
                     <p className="text-xs text-slate-600 leading-relaxed mb-2">{m.desc}</p>
-                    <div className="text-xs font-medium text-sky-700">{m.reward}</div>
+                    <div className="text-[11px] font-semibold text-sky-700">{m.reward}</div>
                   </button>
                 ))}
               </div>
             </div>
 
+            {/* Difficulty selector for action games */}
+            {missionMode !== 'quiz' && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
+                <div>
+                  <div className="text-sm font-semibold text-slate-800">2. Chọn cấp độ khó</div>
+                  <div className="text-xs text-slate-500">
+                    {missionMode === 'food_hunt'
+                      ? 'Dễ (1 Ninovium chậm · 8 món) · Trung bình (1 Ninovium nhanh · 12 món) · Khó (2 Ninovium · 16 món)'
+                      : 'Tăng cấp độ sẽ tăng tốc độ thử thách và cộng thêm Xu mèo thưởng!'}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 p-1">
+                  {(
+                    [
+                      { id: 'easy', label: 'Dễ' },
+                      { id: 'medium', label: 'Trung bình' },
+                      { id: 'hard', label: 'Khó (+20 xu)' }
+                    ] as const
+                  ).map((d) => (
+                    <button
+                      key={d.id}
+                      onClick={() => setDifficulty(d.id)}
+                      className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                        difficulty === d.id
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {d.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* Choose Cat */}
             <div>
-              <div className="flex items-center justify-between mb-2.5">
+              <div className="flex items-center justify-between mb-2">
                 <h3 className="text-sm font-semibold text-slate-800">
-                  2. Cử Mèo Nguyên Tố xuất phát
+                  {missionMode === 'quiz' ? '2.' : '3.'} Chọn Mèo Nguyên Tố tham gia
                 </h3>
                 <span className="text-xs text-slate-500">
-                  Mèo đang dưỡng thương tạm thời không thể đi chạy nhiệm vụ
+                  Chỉ bị khóa nhiệm vụ khi mất từ 2 mạng trở lên (mức thương ≥ 2)
                 </span>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5 max-h-56 overflow-y-auto pr-1">
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5 max-h-52 overflow-y-auto pr-1">
                 {unlockedElements.map((sym) => {
                   const el = ELEMENT_MAP[sym];
                   if (!el) return null;
                   const care = catCare[sym];
-                  const injured = (care?.injury ?? 0) > 0;
-                  const disabled = injured && missionMode !== 'quiz';
+                  const inj = care?.injury ?? 0;
+                  const blocked = inj >= 2 && missionMode !== 'quiz';
                   const isSelected = selectedSymbol === sym;
+                  const pState = computePhysicalState(el.meltingPoint, el.boilingPoint, 25, 1);
 
                   return (
                     <button
                       key={sym}
-                      disabled={disabled}
+                      disabled={blocked}
                       onClick={() => setSelectedSymbol(sym)}
                       className={`flex items-center gap-2.5 rounded-xl border p-2.5 text-left transition-all ${
-                        disabled
-                          ? 'border-slate-200 bg-slate-50 opacity-60 cursor-not-allowed'
+                        blocked
+                          ? 'border-slate-200 bg-slate-50 opacity-55 cursor-not-allowed'
                           : isSelected
                           ? 'border-sky-600 bg-sky-50 ring-1 ring-sky-600'
                           : 'border-slate-200 bg-white hover:border-slate-300'
                       }`}
                     >
                       <CatAvatarSvg
-                        symbol={el.symbol}
                         color={el.color}
                         secondaryColor={el.secondaryColor}
                         bellyColor={el.bellyColor}
-                        hasFangs={el.hasFangs}
-                        injured={injured}
-                        size={42}
+                        hasEyelashes={el.hasEyelashes}
+                        innateAccessory={el.innateAccessory}
+                        equippedAccessory={equippedAccessories[sym] ?? null}
+                        isCarbonSplit={el.isCarbonSplit}
+                        heightScale={el.heightScale}
+                        physicalState={pState}
+                        injured={inj > 0}
+                        size={44}
                       />
                       <div className="min-w-0 flex-1">
                         <div className="font-semibold text-sm text-slate-900 truncate">
                           {el.nameVi} ({el.symbol})
                         </div>
                         <div className="text-xs text-slate-500 truncate">
-                          {injured
-                            ? 'Đang dưỡng thương'
+                          {inj >= 2
+                            ? `Thương nặng (${inj}/2) · Khóa`
+                            : inj === 1
+                            ? 'Hơi buồn (1) · Vẫn chơi được'
+                            : pState === 'gas'
+                            ? 'Thể Khí · Biết bay!'
                             : el.bonusHearts > 0
                             ? `${3 + el.bonusHearts} tim (+1 thưởng)`
-                            : '3 trái tim · Sẵn sàng'}
+                            : '3 tim · Sẵn sàng'}
                         </div>
                       </div>
                     </button>
@@ -1027,59 +1017,41 @@ export const MissionModal: React.FC<MissionModalProps> = ({
               </div>
             </div>
 
-            {/* Active cat chemistry briefing */}
+            {/* Active cat briefing & Start CTA */}
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
               <div className="flex items-start gap-3">
                 <CatAvatarSvg
-                  symbol={activeCat.symbol}
                   color={activeCat.color}
                   secondaryColor={activeCat.secondaryColor}
                   bellyColor={activeCat.bellyColor}
-                  hasFangs={activeCat.hasFangs}
-                  injured={(catCare[activeCat.symbol]?.injury ?? 0) > 0}
-                  size={54}
+                  hasEyelashes={activeCat.hasEyelashes}
+                  innateAccessory={activeCat.innateAccessory}
+                  equippedAccessory={equippedAccessories[activeCat.symbol] ?? null}
+                  isCarbonSplit={activeCat.isCarbonSplit}
+                  heightScale={activeCat.heightScale}
+                  physicalState={activeRoomState}
+                  injured={activeInjury > 0}
+                  size={56}
                 />
                 <div className="space-y-1">
                   <div className="font-semibold text-slate-900 text-sm">
-                    Lưu ý hóa học cho {activeCat.nameVi} ({activeCat.symbol})
+                    {activeCat.nameVi} ({activeCat.symbol})
+                    {canFlyInRunner && (
+                      <span className="ml-2 text-xs font-semibold text-sky-700">
+                        · Chất khí có thể BAY!
+                      </span>
+                    )}
                   </div>
                   <p className="text-xs text-slate-600 leading-relaxed">
-                    {activeCat.missionTip}
+                    {missionMode === 'food_hunt'
+                      ? 'Di chuyển quanh bàn thí nghiệm để thu thập đủ thức ăn và tránh bị nguyên tố giả Ninovium bắt trúng!'
+                      : activeCat.missionTip}
                   </p>
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs pt-0.5">
-                    <span className="font-medium text-slate-700">
-                      Vũng nước:{' '}
-                      <strong
-                        className={
-                          activeCat.waterHazard === 'safe'
-                            ? 'text-emerald-700'
-                            : 'text-rose-700'
-                        }
-                      >
-                        {activeCat.waterHazard === 'safe' ? 'Đi qua an toàn' : 'Phải nhảy qua'}
-                      </strong>
-                    </span>
-                    <span aria-hidden="true" className="text-slate-300">
-                      ·
-                    </span>
-                    <span className="font-medium text-slate-700">
-                      Vũng axit loãng:{' '}
-                      <strong
-                        className={
-                          activeCat.acidHazard === 'safe'
-                            ? 'text-emerald-700'
-                            : 'text-rose-700'
-                        }
-                      >
-                        {activeCat.acidHazard === 'safe' ? 'Đi qua an toàn' : 'Phải nhảy qua'}
-                      </strong>
-                    </span>
-                  </div>
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
-                {(catCare[selectedSymbol]?.injury ?? 0) > 0 && missionMode !== 'quiz' ? (
+              <div className="shrink-0 self-end sm:self-center">
+                {activeInjury >= 2 && missionMode !== 'quiz' ? (
                   <button
                     onClick={() => {
                       onClose();
@@ -1087,7 +1059,7 @@ export const MissionModal: React.FC<MissionModalProps> = ({
                     }}
                     className="px-4 py-2.5 rounded-lg bg-amber-600 text-white text-sm font-semibold hover:bg-amber-700 transition-colors whitespace-nowrap"
                   >
-                    Đi dưỡng thương ngay
+                    Đi hồi phục ngay
                   </button>
                 ) : (
                   <button
@@ -1095,7 +1067,7 @@ export const MissionModal: React.FC<MissionModalProps> = ({
                     className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-sky-600 text-white text-sm font-semibold hover:bg-sky-700 transition-colors whitespace-nowrap"
                   >
                     <Play className="h-4 w-4" />
-                    Bắt đầu nhiệm vụ
+                    Bắt đầu chơi
                   </button>
                 )}
               </div>
@@ -1103,10 +1075,9 @@ export const MissionModal: React.FC<MissionModalProps> = ({
           </div>
         )}
 
-        {/* STAGE 2: OBSTACLE RUNNER */}
+        {/* STAGE 2A: OBSTACLE RUNNER */}
         {stage === 'running' && (
           <div className="p-6 space-y-4">
-            {/* Runner HUD */}
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5">
               <div className="flex items-center gap-2">
                 <span className="text-xs font-semibold text-slate-600">Mạng:</span>
@@ -1114,7 +1085,7 @@ export const MissionModal: React.FC<MissionModalProps> = ({
                   {Array.from({ length: maxHearts }).map((_, idx) => (
                     <Heart
                       key={idx}
-                      className={`h-5 w-5 transition-transform ${
+                      className={`h-5 w-5 ${
                         idx < hearts
                           ? 'fill-rose-500 text-rose-600'
                           : 'fill-slate-200 text-slate-300'
@@ -1148,8 +1119,7 @@ export const MissionModal: React.FC<MissionModalProps> = ({
               </div>
             </div>
 
-            {/* Live chemistry callout */}
-            <div className="min-h-[28px] flex items-center justify-between text-xs px-1">
+            <div className="min-h-[26px] flex items-center justify-between text-xs px-1">
               {notice && performance.now() < notice.until ? (
                 <span
                   className={`font-semibold ${
@@ -1164,17 +1134,17 @@ export const MissionModal: React.FC<MissionModalProps> = ({
                 </span>
               ) : (
                 <span className="text-slate-500">
-                  Phím <strong className="text-slate-700">Space / ↑</strong> để Nhảy ·{' '}
-                  <strong className="text-slate-700">↓</strong> để Cúi trượt dưới kệ treo
+                  {canFlyInRunner
+                    ? 'Mèo Khí có thể BAY! Giữ phím Space / ↑ để bay lên, ↓ để hạ xuống nhanh'
+                    : 'Phím Space / ↑ để Nhảy · ↓ để Cúi trượt dưới kệ treo'}
                 </span>
               )}
               <span className="text-slate-500 hidden sm:inline">
-                Nước: {activeCat.waterHazard === 'safe' ? 'An toàn' : 'Nhảy!'} · Axit:{' '}
-                {activeCat.acidHazard === 'safe' ? 'An toàn' : 'Nhảy!'}
+                Nước: {activeCat.waterHazard === 'safe' ? 'An toàn' : 'Tránh!'} · Axit:{' '}
+                {activeCat.acidHazard === 'safe' ? 'An toàn' : 'Tránh!'}
               </span>
             </div>
 
-            {/* Runner Canvas */}
             <div className="overflow-hidden rounded-xl border border-slate-200 bg-slate-100">
               <canvas
                 ref={canvasRef}
@@ -1184,7 +1154,6 @@ export const MissionModal: React.FC<MissionModalProps> = ({
               />
             </div>
 
-            {/* Big accessible touch/click controls */}
             <div className="flex items-center justify-center gap-4 pt-1">
               <button
                 type="button"
@@ -1194,28 +1163,51 @@ export const MissionModal: React.FC<MissionModalProps> = ({
                 className="inline-flex items-center gap-2 px-6 py-3 rounded-xl border border-slate-300 bg-white text-slate-800 font-semibold text-sm hover:bg-slate-50 active:scale-95 transition-all select-none"
               >
                 <ArrowDown className="h-4 w-4" />
-                Giữ để Cúi trượt (↓)
+                {canFlyInRunner ? 'Hạ xuống (↓)' : 'Giữ để Cúi (↓)'}
               </button>
               <button
                 type="button"
-                onPointerDown={triggerJump}
+                onPointerDown={() => setFlyOrJump(true)}
+                onPointerUp={() => setFlyOrJump(false)}
+                onPointerLeave={() => setFlyOrJump(false)}
                 className="inline-flex items-center gap-2 px-8 py-3 rounded-xl bg-sky-600 text-white font-semibold text-sm hover:bg-sky-700 active:scale-95 transition-all select-none"
               >
-                <ArrowUp className="h-4 w-4" />
-                Nhảy lên (Space / ↑)
+                {canFlyInRunner ? (
+                  <>
+                    <Wind className="h-4 w-4" />
+                    Giữ để Bay lên (Space / ↑)
+                  </>
+                ) : (
+                  <>
+                    <ArrowUp className="h-4 w-4" />
+                    Nhảy lên (Space / ↑)
+                  </>
+                )}
               </button>
             </div>
           </div>
         )}
 
-        {/* STAGE 3: QUIZ (Pure Quiz or Runner Checkpoint) */}
+        {/* STAGE 2B: NEW FOOD HUNT VS NINOVIUM GAME */}
+        {stage === 'food_hunt' && (
+          <FoodHuntGame
+            cat={activeCat}
+            equippedAccessory={equippedAccessories[activeCat.symbol] ?? null}
+            difficulty={difficulty}
+            maxHearts={maxHearts}
+            onWin={(bonusCoins, heartsLost) => finishMission(bonusCoins, heartsLost, 0, 0)}
+            onGameOver={() => setStage('gameover')}
+          />
+        )}
+
+        {/* STAGE 3: QUIZ */}
         {(stage === 'pure_quiz' || stage === 'checkpoint_quiz') && currentQuestion && (
           <div className="p-6 space-y-5">
             <div className="flex items-center justify-between text-xs text-slate-500">
               <span className="inline-flex items-center gap-1.5 font-semibold text-sky-700">
                 <BookOpen className="h-4 w-4" />
                 {stage === 'checkpoint_quiz'
-                  ? 'Trạm Kiểm Tra Hóa Học trên đường chạy'
+                  ? 'Trạm Kiểm Tra Hóa Học'
                   : `Câu hỏi ${quizIndex + 1} / ${quizPool.length}`}
               </span>
               <span>
@@ -1282,8 +1274,8 @@ export const MissionModal: React.FC<MissionModalProps> = ({
                     }`}
                   >
                     {selectedOption === currentQuestion.correctIndex
-                      ? 'Chính xác! Bạn nắm kiến thức rất chắc.'
-                      : 'Chưa đúng rồi — cùng xem giải thích nhé:'}
+                      ? 'Chính xác!'
+                      : 'Chưa đúng rồi — xem giải thích:'}
                   </div>
                   <p className="text-xs text-slate-600 leading-relaxed">
                     {currentQuestion.explanation}
@@ -1315,8 +1307,9 @@ export const MissionModal: React.FC<MissionModalProps> = ({
                 Hết mạng rồi! (Game Over)
               </h3>
               <p className="text-sm text-slate-600 max-w-md mx-auto">
-                Mèo {activeCat.nameVi} ({activeCat.symbol}) vừa va chạm hơi nhiều trong phòng
-                thí nghiệm. Hãy chú ý tính chất với nước/axit và thử lại nhé!
+                {missionMode === 'food_hunt'
+                  ? 'Ninovium (nguyên tố giả) đã bắt được chú mèo của bạn! Hãy thử lách qua các bàn thí nghiệm hoặc giảm cấp độ nhé.'
+                  : `Mèo ${activeCat.nameVi} gặp nhiều chướng ngại quá. Thử lại lần nữa nhé!`}
               </p>
             </div>
             <div className="flex items-center justify-center gap-3 pt-2">
@@ -1324,7 +1317,7 @@ export const MissionModal: React.FC<MissionModalProps> = ({
                 onClick={() => setStage('setup')}
                 className="px-4 py-2.5 rounded-lg border border-slate-300 bg-white text-slate-700 text-sm font-semibold hover:bg-slate-50 transition-colors"
               >
-                Đổi mèo / chế độ
+                Đổi mèo / cấp độ
               </button>
               <button
                 onClick={startMission}
@@ -1337,7 +1330,7 @@ export const MissionModal: React.FC<MissionModalProps> = ({
           </div>
         )}
 
-        {/* STAGE 5: VICTORY & REWARD REVEAL */}
+        {/* STAGE 5: VICTORY */}
         {stage === 'victory' && victoryResult && (
           <div className="p-6 space-y-6">
             <div className="text-center space-y-2">
@@ -1345,15 +1338,11 @@ export const MissionModal: React.FC<MissionModalProps> = ({
                 <Award className="h-6 w-6" />
               </div>
               <h3 className="font-display text-2xl font-bold text-slate-900">
-                Hoàn thành nhiệm vụ xuất sắc!
+                Hoàn thành nhiệm vụ!
               </h3>
-              <p className="text-sm text-slate-600">
-                Mèo {activeCat.nameVi} đã vượt qua thử thách và mang phần thưởng về Phòng Lab.
-              </p>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {/* Coin & Status summary */}
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
                 <div className="text-xs font-semibold text-slate-500">Tổng kết lượt chơi</div>
                 <div className="flex items-center justify-between text-sm">
@@ -1371,29 +1360,36 @@ export const MissionModal: React.FC<MissionModalProps> = ({
                   </div>
                 )}
                 <div className="flex items-center justify-between text-sm">
-                  <span className="text-slate-600">Tình trạng mèo {activeCat.symbol}</span>
+                  <span className="text-slate-600">Tình trạng mèo</span>
                   <span
                     className={`font-semibold ${
-                      victoryResult.heartsLost > 0 ? 'text-amber-700' : 'text-emerald-700'
+                      victoryResult.heartsLost >= 2
+                        ? 'text-rose-700'
+                        : victoryResult.heartsLost === 1
+                        ? 'text-amber-700'
+                        : 'text-emerald-700'
                     }`}
                   >
-                    {victoryResult.heartsLost > 0
-                      ? `Bị xây xát (${victoryResult.heartsLost} mạng mất) · Cần dưỡng thương`
-                      : 'Khỏe mạnh · Hơi đói bụng'}
+                    {victoryResult.heartsLost >= 2
+                      ? `Mất ${victoryResult.heartsLost} mạng · Cần hồi phục`
+                      : victoryResult.heartsLost === 1
+                      ? 'Mất 1 mạng (hơi buồn, vẫn chơi tiếp được)'
+                      : 'Khỏe mạnh'}
                   </span>
                 </div>
               </div>
 
-              {/* Element Drop Reveal */}
               <div className="rounded-xl border border-sky-200 bg-sky-50/60 p-4 flex items-center gap-4">
                 {victoryResult.rewardElement ? (
                   <>
                     <CatAvatarSvg
-                      symbol={victoryResult.rewardElement.symbol}
                       color={victoryResult.rewardElement.color}
                       secondaryColor={victoryResult.rewardElement.secondaryColor}
                       bellyColor={victoryResult.rewardElement.bellyColor}
-                      hasFangs={victoryResult.rewardElement.hasFangs}
+                      hasEyelashes={victoryResult.rewardElement.hasEyelashes}
+                      innateAccessory={victoryResult.rewardElement.innateAccessory}
+                      isCarbonSplit={victoryResult.rewardElement.isCarbonSplit}
+                      heightScale={victoryResult.rewardElement.heightScale}
                       size={74}
                     />
                     <div className="space-y-1 min-w-0">
@@ -1401,13 +1397,13 @@ export const MissionModal: React.FC<MissionModalProps> = ({
                         <Sparkles className="h-3.5 w-3.5" />
                         {victoryResult.isNewElement
                           ? 'MỞ KHÓA NGUYÊN TỐ MỚI!'
-                          : 'GẶP LẠI NGUYÊN TỐ (+15 XU THƯỞNG)'}
+                          : 'GẶP LẠI (+15 XU THƯỞNG)'}
                       </div>
                       <div className="font-display text-lg font-bold text-slate-900">
                         {victoryResult.rewardElement.nameVi} ({victoryResult.rewardElement.symbol})
                       </div>
                       <div className="text-xs text-slate-600">
-                        {victoryResult.rewardElement.category} · Độ hiếm:{' '}
+                        {victoryResult.rewardElement.category} ·{' '}
                         <strong
                           className={RARITY_INFO[victoryResult.rewardElement.rarity].colorClass}
                         >
@@ -1418,8 +1414,7 @@ export const MissionModal: React.FC<MissionModalProps> = ({
                   </>
                 ) : (
                   <div className="text-sm text-slate-600">
-                    Trả lời đúng từ 3/5 câu trắc nghiệm hoặc tham gia chạy vượt chướng ngại vật để
-                    nhận thêm Mèo Nguyên Tố ngẫu nhiên nhé!
+                    Trả lời đúng từ 3/5 câu hoặc chơi game hành động để nhận thêm Mèo Nguyên Tố mới!
                   </div>
                 )}
               </div>
@@ -1430,7 +1425,7 @@ export const MissionModal: React.FC<MissionModalProps> = ({
                 onClick={() => setStage('setup')}
                 className="px-4 py-2.5 rounded-lg border border-slate-300 bg-white text-slate-700 text-sm font-semibold hover:bg-slate-50 transition-colors"
               >
-                Chơi nhiệm vụ khác
+                Chơi tiếp
               </button>
               <button
                 onClick={onClose}
