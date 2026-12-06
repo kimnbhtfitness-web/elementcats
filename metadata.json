@@ -1,0 +1,6 @@
+{
+  "name": "Mèo Nguyên Tố Lab",
+  "description": "Game giáo dục và mô phỏng hóa học lớp 6–8 tương tác miễn phí với các chú mèo nguyên tố, phản ứng hóa học, vượt chướng ngại vật và bảng tuần hoàn.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
